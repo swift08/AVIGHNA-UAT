@@ -49,6 +49,7 @@ import {
   Eye,
   Scale,
   AlertTriangle,
+  Loader2,
 } from "lucide-react";
 import { Navigate, useNavigate, useRouterState } from "@tanstack/react-router";
 import { toast } from "sonner";
@@ -105,7 +106,10 @@ import { listStaffLogins } from "@/lib/login-admin";
 import { TeamLogins } from "./team-logins";
 import { AuditLogsPanel } from "./audit-logs-panel";
 import { CoaImportButton, ProductBatchesPanel } from "./coa-import";
-import { readCustomerPoFromFile } from "./customer-po-extract-review";
+import {
+  readCustomerPoFromFile,
+  type CustomerPoReadResult,
+} from "./customer-po-extract-review";
 import { PoInvoiceReceiveSheet, SupplierPaymentSheet } from "./po-invoice-receive";
 import { getBatchCoaAccess, listProductBatches } from "@/lib/coa-service";
 import {
@@ -798,6 +802,8 @@ export function ModuleWorkspace({
   const [poDate, setPoDate] = useState("");
   const [poPdfFile, setPoPdfFile] = useState<File | null>(null);
   const [poReading, setPoReading] = useState(false);
+  const [poExtractDraft, setPoExtractDraft] = useState<CustomerPoReadResult | null>(null);
+  const [poFieldsReady, setPoFieldsReady] = useState(false);
   const [poExtractHint, setPoExtractHint] = useState("");
   const [custProductId, setCustProductId] = useState("");
   const [poQty, setPoQty] = useState("");
@@ -13687,6 +13693,8 @@ export function ModuleWorkspace({
           setPoSheetOpen(open);
           if (!open) {
             setPoReading(false);
+            setPoExtractDraft(null);
+            setPoFieldsReady(false);
             setPoExtractHint("");
           }
         }}
@@ -13695,7 +13703,9 @@ export function ModuleWorkspace({
           <SheetHeader>
             <SheetTitle>New customer order</SheetTitle>
             <SheetDescription>
-              Upload the Customer PO first — fields fill automatically from the document.
+              {poSource === "customer_po"
+                ? "Upload the Customer PO. Review extracted details, click OK, then the order form appears."
+                : "Enter verbal order details below."}
             </SheetDescription>
           </SheetHeader>
           <form
@@ -13704,6 +13714,10 @@ export function ModuleWorkspace({
               e.preventDefault();
               if (poReading) {
                 toast.message("Still reading the PO…");
+                return;
+              }
+              if (poSource === "customer_po" && !poFieldsReady) {
+                toast.message("Upload the PO and click OK first.");
                 return;
               }
               const customer = dbCustomers.find((c) => c.id === poCustomerId);
@@ -13777,6 +13791,8 @@ export function ModuleWorkspace({
                 setPoNumber("");
                 setPoDate("");
                 setPoPdfFile(null);
+                setPoExtractDraft(null);
+                setPoFieldsReady(false);
                 setPoExtractHint("");
                 setCustProductId("");
                 setPoQty("");
@@ -13796,12 +13812,20 @@ export function ModuleWorkspace({
               Order type
               <select
                 value={poSource}
-                onChange={(e) => setPoSource(e.target.value as "customer_po" | "verbal")}
+                onChange={(e) => {
+                  const next = e.target.value as "customer_po" | "verbal";
+                  setPoSource(next);
+                  setPoExtractDraft(null);
+                  setPoFieldsReady(next === "verbal");
+                  setPoExtractHint("");
+                  if (next === "verbal") setPoPdfFile(null);
+                }}
               >
                 <option value="customer_po">Customer PO (PDF)</option>
                 <option value="verbal">Verbal order</option>
               </select>
             </label>
+
             {poSource === "customer_po" && (
               <label className="drawer-field">
                 Upload Customer PO (PDF or photo) <span className="text-destructive">*</span>
@@ -13813,10 +13837,17 @@ export function ModuleWorkspace({
                     const file = e.target.files?.[0] || null;
                     e.target.value = "";
                     setPoPdfFile(file);
+                    setPoExtractDraft(null);
+                    setPoFieldsReady(false);
                     setPoExtractHint("");
+                    setPoCustomerId("");
+                    setPoNumber("");
+                    setPoDate("");
+                    setCustProductId("");
+                    setPoQty("");
+                    setPoRate("");
                     if (!file) return;
                     setPoReading(true);
-                    const toastId = toast.loading(`Reading ${file.name}…`);
                     try {
                       const result = await readCustomerPoFromFile({
                         file,
@@ -13824,30 +13855,11 @@ export function ModuleWorkspace({
                         companyId: company === "all" ? "asian" : company,
                         products: dbProducts,
                         customers: dbCustomers,
-                        preferredCustomerId: poCustomerId || undefined,
                       });
-                      if (result.poNumber) setPoNumber(result.poNumber);
-                      if (result.poDate) setPoDate(result.poDate);
-                      if (result.quantity) setPoQty(result.quantity);
-                      if (result.rate) setPoRate(result.rate);
-                      if (result.customerId) setPoCustomerId(result.customerId);
-                      if (result.productId) setCustProductId(result.productId);
-                      if (result.productName && !result.productId) {
-                        setPoExtractHint(`PO product: ${result.productName} — pick matching catalog product`);
-                      } else if (result.customerName && !result.customerId) {
-                        setPoExtractHint(`PO buyer: ${result.customerName} — pick matching customer`);
-                      } else {
-                        setPoExtractHint("");
-                      }
-                      if (result.warning) {
-                        toast.warning(result.warning, { id: toastId });
-                      } else {
-                        toast.success("Order form filled from the PO", { id: toastId });
-                      }
+                      setPoExtractDraft(result);
                     } catch (err) {
                       toast.error(
                         err instanceof Error ? err.message : "Could not read this PO.",
-                        { id: toastId },
                       );
                     } finally {
                       setPoReading(false);
@@ -13855,130 +13867,240 @@ export function ModuleWorkspace({
                   }}
                 />
                 {poReading ? (
-                  <span className="mt-1 block text-[11px] text-muted-foreground">
-                    Reading document and filling fields…
+                  <span className="mt-1 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <Loader2 className="size-3 animate-spin" />
+                    Reading document…
                   </span>
                 ) : poPdfFile ? (
                   <span className="mt-1 block text-[11px] text-muted-foreground">
                     Attached: {poPdfFile.name}
-                    {poExtractHint ? ` — ${poExtractHint}` : " — form filled from this document."}
                   </span>
                 ) : (
                   <span className="mt-1 block text-[11px] text-muted-foreground">
-                    Upload first. Customer, PO number, date, product, qty and rate fill automatically.
+                    Upload the PO. Extracted details appear next — click OK to open the order form.
                   </span>
                 )}
               </label>
             )}
-            <label className="drawer-field">
-              Customer <span className="text-destructive">*</span>
-              <select value={poCustomerId} onChange={(e) => setPoCustomerId(e.target.value)} required>
-                <option value="">
-                  {poSource === "customer_po" ? "Filled from PO…" : "Select customer…"}
-                </option>
-                {dbCustomers.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {poSource === "customer_po" && (
+
+            {poSource === "customer_po" && poReading && (
+              <div className="rounded-lg border border-border bg-muted/20 p-4 text-sm text-muted-foreground">
+                Extracting customer, PO number, date, product, quantity and rate…
+              </div>
+            )}
+
+            {poSource === "customer_po" && !poReading && poExtractDraft && !poFieldsReady && (
+              <div className="space-y-3 rounded-lg border border-border bg-muted/15 p-4">
+                <p className="text-sm font-semibold text-foreground">Extracted from PO</p>
+                {poExtractDraft.warning ? (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-400">
+                    {poExtractDraft.warning}
+                  </p>
+                ) : null}
+                <dl className="grid grid-cols-1 gap-2 text-xs">
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-muted-foreground">Customer</dt>
+                    <dd className="text-right font-medium">
+                      {poExtractDraft.customerName || "—"}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-muted-foreground">PO number</dt>
+                    <dd className="text-right font-medium">{poExtractDraft.poNumber || "—"}</dd>
+                  </div>
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-muted-foreground">PO date</dt>
+                    <dd className="text-right font-medium">{poExtractDraft.poDate || "—"}</dd>
+                  </div>
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-muted-foreground">Product</dt>
+                    <dd className="text-right font-medium">
+                      {poExtractDraft.productName || "—"}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-muted-foreground">Quantity</dt>
+                    <dd className="text-right font-medium">{poExtractDraft.quantity || "—"}</dd>
+                  </div>
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-muted-foreground">Rate (₹)</dt>
+                    <dd className="text-right font-medium">{poExtractDraft.rate || "—"}</dd>
+                  </div>
+                </dl>
+                <div className="flex gap-2 pt-1">
+                  <Button
+                    type="button"
+                    className="flex-1 font-bold text-xs"
+                    onClick={() => {
+                      const draft = poExtractDraft;
+                      if (!draft) return;
+                      if (draft.poNumber) setPoNumber(draft.poNumber);
+                      if (draft.poDate) setPoDate(draft.poDate);
+                      if (draft.quantity) setPoQty(draft.quantity);
+                      if (draft.rate) setPoRate(draft.rate);
+                      if (draft.customerId) setPoCustomerId(draft.customerId);
+                      if (draft.productId) setCustProductId(draft.productId);
+                      if (draft.productName && !draft.productId) {
+                        setPoExtractHint(
+                          `PO product: ${draft.productName} — pick matching catalog product`,
+                        );
+                      } else if (draft.customerName && !draft.customerId) {
+                        setPoExtractHint(
+                          `PO buyer: ${draft.customerName} — pick matching customer`,
+                        );
+                      } else {
+                        setPoExtractHint("");
+                      }
+                      setPoFieldsReady(true);
+                      toast.success("Details applied — complete the order form.");
+                    }}
+                  >
+                    OK
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="font-bold text-xs"
+                    onClick={() => {
+                      setPoExtractDraft(null);
+                      setPoPdfFile(null);
+                      setPoFieldsReady(false);
+                    }}
+                  >
+                    Re-upload
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {(poSource === "verbal" || poFieldsReady) && (
               <>
                 <label className="drawer-field">
-                  Customer PO number <span className="text-destructive">*</span>
-                  <input
-                    value={poNumber}
-                    onChange={(e) => setPoNumber(e.target.value)}
-                    placeholder="Filled from PO…"
+                  Customer <span className="text-destructive">*</span>
+                  <select
+                    value={poCustomerId}
+                    onChange={(e) => setPoCustomerId(e.target.value)}
                     required
-                  />
+                  >
+                    <option value="">
+                      {poSource === "customer_po" ? "Filled from PO…" : "Select customer…"}
+                    </option>
+                    {dbCustomers.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
                 </label>
+                {poSource === "customer_po" && (
+                  <>
+                    <label className="drawer-field">
+                      Customer PO number <span className="text-destructive">*</span>
+                      <input
+                        value={poNumber}
+                        onChange={(e) => setPoNumber(e.target.value)}
+                        placeholder="Filled from PO…"
+                        required
+                      />
+                    </label>
+                    <label className="drawer-field">
+                      Customer PO date
+                      <input
+                        type="date"
+                        value={poDate}
+                        onChange={(e) => setPoDate(e.target.value)}
+                      />
+                    </label>
+                  </>
+                )}
                 <label className="drawer-field">
-                  Customer PO date
-                  <input type="date" value={poDate} onChange={(e) => setPoDate(e.target.value)} />
+                  Product <span className="text-destructive">*</span>
+                  <select
+                    value={custProductId}
+                    onChange={(e) => setCustProductId(e.target.value)}
+                    required
+                  >
+                    <option value="">
+                      {poSource === "customer_po" ? "Filled from PO…" : "Select product…"}
+                    </option>
+                    {dbProducts.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} · {Number(p.on_hand)} {p.unit} in stock
+                      </option>
+                    ))}
+                  </select>
+                  {poExtractHint ? (
+                    <span className="mt-1 block text-[11px] text-amber-700 dark:text-amber-400">
+                      {poExtractHint}
+                    </span>
+                  ) : null}
                 </label>
+                <div className="grid grid-cols-3 gap-3">
+                  <label className="drawer-field">
+                    Quantity <span className="text-destructive">*</span>
+                    <input
+                      type="number"
+                      min="0.01"
+                      step="any"
+                      value={poQty}
+                      onChange={(e) => setPoQty(e.target.value)}
+                      required
+                    />
+                  </label>
+                  <label className="drawer-field">
+                    Rate (₹) <span className="text-destructive">*</span>
+                    <input
+                      type="number"
+                      min="0.01"
+                      step="any"
+                      value={poRate}
+                      onChange={(e) => setPoRate(e.target.value)}
+                      required
+                    />
+                  </label>
+                  <label className="drawer-field">
+                    GST
+                    <select
+                      value={poGstRate}
+                      onChange={(e) => setPoGstRate(e.target.value as "18" | "5")}
+                    >
+                      <option value="18">18%</option>
+                      <option value="5">5%</option>
+                    </select>
+                  </label>
+                </div>
+                <div className="rounded-lg border border-border bg-muted/20 p-3 text-xs space-y-1">
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Taxable value</span>
+                    <span>{money((Number(poQty) || 0) * (Number(poRate) || 0))}</span>
+                  </div>
+                  <div className="flex justify-between font-semibold">
+                    <span>Total incl. GST</span>
+                    <span>
+                      {money(
+                        Math.round(
+                          (Number(poQty) || 0) *
+                            (Number(poRate) || 0) *
+                            (1 + Number(poGstRate) / 100) *
+                            100,
+                        ) / 100,
+                      )}
+                    </span>
+                  </div>
+                </div>
+                <label className="flex items-center gap-2 text-xs font-medium">
+                  <input
+                    type="checkbox"
+                    checked={poNeedsProforma}
+                    onChange={(e) => setPoNeedsProforma(e.target.checked)}
+                  />
+                  This client needs a proforma invoice first
+                </label>
+                <Button type="submit" className="w-full font-bold text-xs" disabled={poSaving}>
+                  {poSaving ? "Saving…" : "Create order"}
+                </Button>
               </>
             )}
-            <label className="drawer-field">
-              Product <span className="text-destructive">*</span>
-              <select value={custProductId} onChange={(e) => setCustProductId(e.target.value)} required>
-                <option value="">
-                  {poSource === "customer_po" ? "Filled from PO…" : "Select product…"}
-                </option>
-                {dbProducts.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} · {Number(p.on_hand)} {p.unit} in stock
-                  </option>
-                ))}
-              </select>
-              {poExtractHint ? (
-                <span className="mt-1 block text-[11px] text-amber-700 dark:text-amber-400">
-                  {poExtractHint}
-                </span>
-              ) : null}
-            </label>
-            <div className="grid grid-cols-3 gap-3">
-              <label className="drawer-field">
-                Quantity <span className="text-destructive">*</span>
-                <input
-                  type="number"
-                  min="0.01"
-                  step="any"
-                  value={poQty}
-                  onChange={(e) => setPoQty(e.target.value)}
-                  required
-                />
-              </label>
-              <label className="drawer-field">
-                Rate (₹) <span className="text-destructive">*</span>
-                <input
-                  type="number"
-                  min="0.01"
-                  step="any"
-                  value={poRate}
-                  onChange={(e) => setPoRate(e.target.value)}
-                  required
-                />
-              </label>
-              <label className="drawer-field">
-                GST
-                <select
-                  value={poGstRate}
-                  onChange={(e) => setPoGstRate(e.target.value as "18" | "5")}
-                >
-                  <option value="18">18%</option>
-                  <option value="5">5%</option>
-                </select>
-              </label>
-            </div>
-            <div className="rounded-lg border border-border bg-muted/20 p-3 text-xs space-y-1">
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">Taxable value</span>
-                <span>{money((Number(poQty) || 0) * (Number(poRate) || 0))}</span>
-              </div>
-              <div className="flex justify-between font-semibold">
-                <span>Total incl. GST</span>
-                <span>
-                  {money(
-                    Math.round(
-                      (Number(poQty) || 0) * (Number(poRate) || 0) * (1 + Number(poGstRate) / 100) * 100,
-                    ) / 100,
-                  )}
-                </span>
-              </div>
-            </div>
-            <label className="flex items-center gap-2 text-xs font-medium">
-              <input
-                type="checkbox"
-                checked={poNeedsProforma}
-                onChange={(e) => setPoNeedsProforma(e.target.checked)}
-              />
-              This client needs a proforma invoice first
-            </label>
-            <Button type="submit" className="w-full font-bold text-xs" disabled={poSaving}>
-              {poSaving ? "Saving…" : "Create order"}
-            </Button>
           </form>
         </SheetContent>
       </Sheet>
