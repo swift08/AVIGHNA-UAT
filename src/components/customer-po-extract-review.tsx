@@ -231,11 +231,13 @@ export function CustomerPoExtractReviewSheet({
         });
         if (cancelled) return;
 
+        // Prefer the longest OCR corpus (browser multi-pass often beats server for photos).
         let sourceText = ocrText;
+        if (res.ok && res.text?.trim() && res.text.length > sourceText.length) {
+          sourceText = res.text;
+        }
         if (res.ok) {
-          if (res.text?.trim()) sourceText = res.text;
           const finalized = finalizeCoaExtraction(res.extraction, sourceText);
-          // Merge structured fields so heuristics still see product/qty/party when labels differ.
           sourceText = [
             sourceText,
             finalized.productName.value || "",
@@ -247,8 +249,7 @@ export function CustomerPoExtractReviewSheet({
           ]
             .filter(Boolean)
             .join("\n");
-          if (res.warning) setWarning(res.warning);
-        } else {
+        } else if (!sourceText.trim()) {
           setWarning(
             browserError ||
               res.error ||
@@ -269,7 +270,11 @@ export function CustomerPoExtractReviewSheet({
             if (q > 0) fields.quantity = { value: String(q), confidence: 0.7 };
           }
           if (!fields.customerName.value && res.extraction.supplierName.value) {
-            fields.customerName = res.extraction.supplierName;
+            // Only use supplier as customer when it doesn't look like Ambuja / manufacturer.
+            const supplier = res.extraction.supplierName.value || "";
+            if (!/ambuja|exports\s*ltd|manufacturer/i.test(supplier)) {
+              fields.customerName = res.extraction.supplierName;
+            }
           }
           if (!fields.poDate.value && res.extraction.invoiceDate.value) {
             const iso = normalizeDateValue(res.extraction.invoiceDate.value);
@@ -279,7 +284,6 @@ export function CustomerPoExtractReviewSheet({
             };
           }
           if (!fields.poNumber.value && res.extraction.invoiceNumber.value) {
-            // Some customer POs OCR as "Invoice No." — use as weak PO number fallback.
             fields.poNumber = {
               value: res.extraction.invoiceNumber.value,
               confidence: Math.min(res.extraction.invoiceNumber.confidence, 0.55),
@@ -317,6 +321,20 @@ export function CustomerPoExtractReviewSheet({
           (preferredCustomerId && customers.find((c) => c.id === preferredCustomerId)) ||
           matchCustomer(customers, fields.customerName.value);
         setCustomerId(customer?.id || preferredCustomerId || "");
+
+        const missing: string[] = [];
+        if (!fields.poNumber.value) missing.push("PO number");
+        if (!fields.poDate.value) missing.push("date");
+        if (!fields.productName.value && !product) missing.push("product");
+        if (!fields.quantity.value) missing.push("quantity");
+        if (!fields.rate.value) missing.push("rate");
+        if (missing.length > 0) {
+          setWarning(
+            `Could not auto-fill: ${missing.join(", ")}. Edit those fields, then confirm.`,
+          );
+        } else if (!sourceText.trim()) {
+          setWarning("OCR returned little text. Check the fields before confirming.");
+        }
 
         setStage("review");
         toast.message("Review extracted Customer PO details — confirm if correct.");

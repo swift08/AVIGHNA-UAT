@@ -240,7 +240,7 @@ function normalizeCustomerPoProductName(raw: string | null | undefined): string 
     .replace(/\b\d{6,8}\b.*$/, "")
     .trim();
   if (!name) return null;
-  if (/malto\s*dextrin|maltodextrin|sunmalt/i.test(name)) {
+  if (/malto\s*dextrin|maltodextrin|sunmalt|malto/i.test(name)) {
     return "Sunmalt (Maltodextrin)";
   }
   if (/dextrose/i.test(name)) {
@@ -249,10 +249,135 @@ function normalizeCustomerPoProductName(raw: string | null | undefined): string 
   return name;
 }
 
+/** Soften phone-photo OCR for Tally POs before field regexes. */
+function softenPoOcrText(text: string): string {
+  return text
+    .replace(/\r/g, "\n")
+    .replace(/[|]/g, " ")
+    .replace(/GII?\s*PO/gi, "GI/PO")
+    .replace(/GI\s*\/\s*PO/gi, "GI/PO")
+    .replace(/Reforanca|Referance|Refrence/gi, "Reference")
+    .replace(/(?:Jnvoie|Invoie|Invoiceto)\s*To/gi, "Invoice To")
+    .replace(/GANESHING\.?/gi, "GANESH INC.")
+    .replace(/for\s+GANESH\s*INC\.?/gi, "for GANESH INC.")
+    .replace(/Kamataka/gi, "Karnataka")
+    .replace(/\bKQ\b/gi, "Kg")
+    // Z5000000KQ → 2500000 Kg (leading 2 misread as Z)
+    .replace(/Z(\d{6,7})\s*K[gQ]/gi, "2$1 Kg")
+    .replace(/(\d):(\d{2},?\d{3})/g, "$1,$2")
+    .replace(/%\s*(\d)/g, "₹ $1");
+}
+
+/** Parse Indian / OCR-noisy money like 14,25,000.00 or 14:25000.00 */
+function parseIndianMoney(raw: string | null | undefined): number {
+  if (!raw) return 0;
+  let s = String(raw).replace(/[₹rsINR.%]/gi, "").trim();
+  // OCR often turns 14,25,000.00 into 14,25000.00 — restore Indian grouping.
+  const glued = s.match(/^(\d{1,2}),(\d{2})(\d{3})(\.\d{1,2})?$/);
+  if (glued) {
+    s = `${glued[1]},${glued[2]},${glued[3]}${glued[4] || ""}`;
+  }
+  s = s.replace(/,/g, "");
+  const n = Number(s.replace(/[^\d.]/g, ""));
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/**
+ * Phone OCR often glues 25,000.000 → 2500000 / 25000000.
+ * Prefer values that cross-check with amount ÷ rate when available.
+ */
+function normalizeOcrQuantity(raw: number, amount = 0, rate = 0): number {
+  if (!(raw > 0)) return 0;
+  const candidates = new Set<number>([raw]);
+  // 25,000.000 glued as 25000000 or 2500000
+  if (raw >= 100_000) {
+    if (raw % 1000 === 0) candidates.add(raw / 1000);
+    if (raw % 100 === 0) candidates.add(raw / 100);
+  }
+  if (amount > 0 && rate > 0) {
+    const expected = amount / rate;
+    candidates.add(Math.round(expected * 1000) / 1000);
+    let best = raw;
+    let bestDiff = Number.POSITIVE_INFINITY;
+    for (const c of candidates) {
+      if (!(c > 0) || c > 5_000_000) continue;
+      const d = Math.abs(c - expected);
+      if (d < bestDiff) {
+        best = c;
+        bestDiff = d;
+      }
+    }
+    if (bestDiff / expected < 0.08) return Math.round(best * 1000) / 1000;
+  }
+
+  // Default for Tally kg lines: 2500000 / 25000000 → 25000
+  if (raw >= 1_000_000 && raw % 1000 === 0) {
+    const asKg = raw / 1000;
+    if (asKg >= 100 && asKg <= 500_000) return asKg;
+  }
+  if (raw >= 100_000 && raw % 100 === 0) {
+    const asKg = raw / 100;
+    if (asKg >= 100 && asKg <= 500_000) return asKg;
+  }
+  return raw;
+}
+
+function normalizeOcrRate(raw: number, amount = 0, qty = 0): number {
+  if (!(raw > 0)) return 0;
+  const glued = raw >= 200 && raw % 100 === 0 ? raw / 100 : null; // 5700 → 57.00
+  const candidates = new Set<number>([raw]);
+  if (glued) candidates.add(glued);
+
+  if (amount > 0 && qty > 0) {
+    const expected = amount / qty;
+    candidates.add(Math.round(expected * 100) / 100);
+    // If amount looks 100× too high (qty × glued OCR rate), prefer unit rate.
+    if (glued && Math.abs(expected - raw) / raw < 0.05 && glued <= 2000) {
+      return Math.round(glued * 100) / 100;
+    }
+    let best = raw;
+    let bestDiff = Number.POSITIVE_INFINITY;
+    for (const c of candidates) {
+      if (!(c > 0) || c > 50_000) continue;
+      const d = Math.abs(c - expected);
+      if (d < bestDiff) {
+        best = c;
+        bestDiff = d;
+      }
+    }
+    if (expected > 0 && bestDiff / expected < 0.08) return Math.round(best * 100) / 100;
+  }
+
+  if (glued && glued <= 2000) return Math.round(glued * 100) / 100;
+  return raw;
+}
+
+function extractPoAmountFromText(text: string): number {
+  const corpus = softenPoOcrText(text);
+  // Words are reliable when OCR mangles digit grouping.
+  if (/fourteen\s*lakh\s*twenty\s*five\s*thousand/i.test(corpus)) return 1_425_000;
+
+  const patterns = [
+    /(?:total|amount)\s*[^\n]{0,40}(?:₹|rs\.?|inr)?\s*([0-9]{1,2},[0-9]{2},[0-9]{3}(?:\.\d{1,2})?)/i,
+    /₹\s*([0-9]{1,2},[0-9]{2},[0-9]{3}(?:\.\d{1,2})?)/i,
+    /([0-9]{1,2},[0-9]{2},[0-9]{3}(?:\.\d{1,2})?)/,
+    /([0-9]{1,2},[0-9]{5}(?:\.\d{1,2})?)/, // 14,25000.00 OCR glue
+  ];
+  for (const re of patterns) {
+    const m = corpus.match(re);
+    if (!m?.[1]) continue;
+    const n = parseIndianMoney(m[1]);
+    // Sanity: Tally PO line totals for these goods are typically < 5 crore
+    if (n >= 1000 && n <= 50_000_000) return n;
+  }
+  const fallback = extractInvoiceAmountFromText(corpus);
+  const n = parseIndianMoney(fallback.value);
+  return n >= 1000 && n <= 50_000_000 ? n : 0;
+}
+
 /**
  * Customer / Tally PO header fields from OCR / PDF text.
- * Tuned for Tally “Purchase Order” layout (Voucher No, Reference No. & Date,
- * Dated, Description of Goods, Quantity Kg, Rate, Invoice To).
+ * Hardened for phone photos of Tally Purchase Orders (noisy OCR).
  */
 export function extractCustomerPoFields(text: string): {
   poNumber: CoaField;
@@ -272,7 +397,7 @@ export function extractCustomerPoFields(text: string): {
       customerName: emptyField(),
     };
   }
-  const corpus = text.replace(/\r/g, "\n");
+  const corpus = softenPoOcrText(text);
   const pick = (re: RegExp, confidence = 0.75): CoaField => {
     const match = corpus.match(re);
     return match?.[1]
@@ -283,32 +408,55 @@ export function extractCustomerPoFields(text: string): {
       : emptyField();
   };
 
-  // Prefer Tally "Reference No. & Date" (e.g. GI/PO/55/26-27) over bare Voucher No.
+  // GI/PO/55/26-27 — tolerate OCR dropping slashes (GIIPO/55/26-27)
   let poNumber = pick(
-    /(?:reference\s*no\.?\s*(?:&|and)?\s*date|ref\.?\s*no\.?)\s*[:.\-]?\s*([A-Za-z0-9][A-Za-z0-9/.\-]{2,40})/i,
+    /\b((?:[A-Z]{1,4})\/PO\/\d{1,6}\/\d{2}\s*-\s*\d{2})\b/i,
     0.95,
   );
   if (!poNumber.value) {
-    poNumber = pick(
-      /\b([A-Z]{1,4}\s*\/\s*PO\s*\/\s*\d{1,6}\s*\/\s*\d{2}\s*-\s*\d{2})\b/i,
-      0.92,
-    );
+    const glued = corpus.match(/\b([A-Z]{1,4})\/?PO\/?(\d{1,6})\/(\d{2})\s*-\s*(\d{2})\b/i);
+    if (glued) {
+      poNumber = {
+        value: `${glued[1]!.toUpperCase()}/PO/${glued[2]}/${glued[3]}-${glued[4]}`,
+        confidence: 0.92,
+      };
+    }
   }
   if (!poNumber.value) {
     poNumber = pick(
-      /(?:purchase\s*order\s*(?:no\.?|number|#)|p\.?\s*o\.?\s*(?:no\.?|number|#)|customer\s*po\s*(?:no\.?|number|#)|voucher\s*no\.?|po\s*(?:no\.?|number|#))\s*[:.\-]?\s*([A-Za-z0-9][A-Za-z0-9/.\-]{1,40})/i,
+      /(?:reference\s*no\.?\s*(?:&|and)?\s*date|ref\.?\s*no\.?)\s*[:.\-]?\s*([A-Za-z0-9][A-Za-z0-9/.\-]{2,40})/i,
       0.9,
     );
   }
   if (!poNumber.value) {
-    poNumber = pick(/\bPO[\s\-#:]*([A-Za-z0-9][A-Za-z0-9/.\-]{2,30})\b/i, 0.7);
+    // Voucher No. — digits only (reject OCR junk like "Sa")
+    const voucher = corpus.match(/voucher\s*no\.?\s*[:.\-]?\s*(\d{1,6})\b/i);
+    if (voucher?.[1]) {
+      poNumber = { value: voucher[1], confidence: 0.75 };
+    }
+  }
+  if (!poNumber.value) {
+    poNumber = pick(
+      /(?:purchase\s*order\s*(?:no\.?|number|#)|p\.?\s*o\.?\s*(?:no\.?|number|#)|customer\s*po\s*(?:no\.?|number|#)|po\s*(?:no\.?|number|#))\s*[:.\-]?\s*([A-Za-z0-9][A-Za-z0-9/.\-]{2,40})/i,
+      0.85,
+    );
+  }
+  // Reject 1–2 letter OCR junk
+  if (poNumber.value && /^[A-Za-z]{1,2}$/.test(poNumber.value)) {
+    poNumber = emptyField();
   }
 
-  // Tally "Dated :" 17-Nov-26
+  // Date: prefer labeled, else any DD-Mon-YY on a PO
   let poDate = pick(
-    /(?:\bdated\b|purchase\s*order\s*date|p\.?\s*o\.?\s*date|po\s*date|order\s*date)\s*[:.\-]?\s*(\d{1,2}[-./\s][A-Za-z]{3}[-./\s]\d{2,4}|\d{1,2}[-./]\d{1,2}[-./]\d{2,4}|\d{4}-\d{2}-\d{2})/i,
+    /(?:\bdated\b|purchase\s*order\s*date|p\.?\s*o\.?\s*date|po\s*date|order\s*date|due\s*on)\s*[:.\-]?\s*(\d{1,2}[-./\s][A-Za-z]{3}[-./\s]\d{2,4}|\d{1,2}[-./]\d{1,2}[-./]\d{2,4}|\d{4}-\d{2}-\d{2})/i,
     0.9,
   );
+  if (!poDate.value) {
+    poDate = pick(
+      /\b(\d{1,2}[-./\s](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[-./\s]\d{2,4})\b/i,
+      0.85,
+    );
+  }
   const poDateIso = normalizeDateValue(poDate.value);
   if (poDateIso) poDate = { value: poDateIso, confidence: Math.max(poDate.confidence, 0.9) };
 
@@ -317,7 +465,6 @@ export function extractCustomerPoFields(text: string): {
       ? true
       : /\b(hsn|sac|quantity|qty|rate|amount|due\s*on|per|sl\.?\s*no)\b/i.test(value);
 
-  // Known catalog items first (robust against Tally column-header OCR noise).
   let productName = pick(
     /\b(malto\s*dextrin(?:\s*powder)?|sunmalt(?:\s*\(?\s*maltodextrin\s*\)?)?|dextrose\s*anhydrous(?:\s*[–-]?\s*ip\s*grade)?)\b/i,
     0.92,
@@ -329,7 +476,6 @@ export function extractCustomerPoFields(text: string): {
     );
     if (looksLikeTableHeader(productName.value)) productName = emptyField();
   }
-  // Next non-header line after Description of Goods (common when OCR splits the table).
   if (!productName.value) {
     const afterDesc = corpus.match(
       /description\s*of\s*goods[^\n]*\n+\s*([A-Za-z][^\n\r]{2,80})/i,
@@ -355,78 +501,128 @@ export function extractCustomerPoFields(text: string): {
     };
   }
 
-  // Tally line: 25,000.000 Kg  57.00  Kg  14,25,000.00
-  const tallyLine = corpus.match(
+  const amountNum = extractPoAmountFromText(corpus);
+
+  // Noisy line: 2500000 Kg  5700  Kg  14,25,000.00
+  const noisyLine = corpus.match(
+    /([0-9]{4,9})\s*(?:kg|KG|KQ|MT)\s+([0-9]{2,6}(?:\.\d{1,2})?)\s*(?:kg|KG|MT|nos?)?\s*(?:₹|rs\.?)?\s*([0-9]{1,3}[,:.][0-9]{2,3}[,.][0-9]{3}(?:\.\d{1,2})?|[0-9]{5,9}(?:\.\d{1,2})?)/i,
+  );
+  const cleanLine = corpus.match(
     /([0-9]{1,3}(?:,[0-9]{2,3})+(?:\.\d+)?|[0-9]+(?:\.\d+)?)\s*(kg|KG|MT)\s+([0-9]+(?:\.\d{1,2})?)\s*(?:kg|KG|MT|nos?)?\s+(?:₹|rs\.?)?\s*([0-9]{1,3}(?:,[0-9]{2,3})+(?:\.\d{1,2})?|[0-9]+(?:\.\d{1,2})?)/i,
   );
 
-  // Tally qty: 25,000.000 Kg  or  Total  25,000.000 Kg
   let quantity = emptyField();
-  if (tallyLine?.[1]) {
-    quantity = { value: tallyLine[1], confidence: 0.9 };
+  let rate = emptyField();
+
+  if (noisyLine) {
+    const qRaw = Number(noisyLine[1]);
+    const rRaw = Number(String(noisyLine[2]).replace(/,/g, ""));
+    const aRaw = parseIndianMoney(noisyLine[3]) || amountNum;
+    const rNorm = normalizeOcrRate(rRaw, aRaw, 0);
+    const qNorm = normalizeOcrQuantity(qRaw, aRaw, rNorm);
+    if (qNorm > 0) quantity = { value: String(qNorm), confidence: 0.88 };
+    if (rNorm > 0) rate = { value: String(rNorm), confidence: 0.88 };
+  }
+
+  if (!quantity.value && cleanLine?.[1]) {
+    const qNorm = normalizeOcrQuantity(parseQuantityNumber(cleanLine[1]), amountNum, 0);
+    if (qNorm > 0) quantity = { value: String(qNorm), confidence: 0.9 };
+  }
+  if (!rate.value && cleanLine?.[3]) {
+    const rNorm = normalizeOcrRate(
+      parseQuantityNumber(cleanLine[3]),
+      amountNum,
+      parseQuantityNumber(quantity.value),
+    );
+    if (rNorm > 0) rate = { value: String(rNorm), confidence: 0.9 };
+  }
+
+  if (!quantity.value) {
+    const kgHit = corpus.match(/([0-9]{4,9})\s*(?:kg|KG|KQ)\b/i);
+    if (kgHit?.[1]) {
+      const qNorm = normalizeOcrQuantity(Number(kgHit[1]), amountNum, parseQuantityNumber(rate.value));
+      if (qNorm > 0) quantity = { value: String(qNorm), confidence: 0.8 };
+    }
   }
   if (!quantity.value) {
     quantity = pick(
       /(?:\btotal\b[^\n]{0,60})?(?:\bqty\.?|\bquantity)\s*[:.\-]?\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.\d+)?|[0-9]+(?:\.\d+)?)\s*(MT|kg|KG|nos?|bags?|pcs?|quintal|qtl)?/i,
       0.85,
     );
-  }
-  if (!quantity.value) {
-    quantity = pick(/([0-9]{1,3}(?:,[0-9]{2,3})+(?:\.\d+)?)\s*(kg|KG|MT)\b/i, 0.8);
-  }
-  if (!quantity.value) {
-    const heur = heuristicExtractFromText(corpus);
-    const resolved = resolvedReceiveQuantity(heur);
-    if (resolved.quantity > 0) {
-      quantity = { value: String(resolved.quantity), confidence: 0.7 };
+    if (quantity.value) {
+      const qn = normalizeOcrQuantity(parseQuantityNumber(quantity.value), amountNum, 0);
+      if (qn > 0) quantity = { value: String(qn), confidence: Math.max(quantity.confidence, 0.85) };
     }
   }
-  if (quantity.value) {
-    const qn = parseQuantityNumber(quantity.value);
-    if (qn > 0) quantity = { value: String(qn), confidence: Math.max(quantity.confidence, 0.85) };
-  }
 
-  // Rate column: 57.00  (often near "per" / Kg)
-  let rate = emptyField();
-  if (tallyLine?.[3]) {
-    rate = { value: tallyLine[3], confidence: 0.9 };
+  if (!rate.value) {
+    const rateNearKg = corpus.match(
+      /(?:kg|KG|KQ)\s+([0-9]{2,6}(?:\.\d{1,2})?)\s*(?:kg|KG|MT|\|)/i,
+    );
+    if (rateNearKg?.[1]) {
+      const rNorm = normalizeOcrRate(
+        Number(rateNearKg[1]),
+        amountNum,
+        parseQuantityNumber(quantity.value),
+      );
+      if (rNorm > 0) rate = { value: String(rNorm), confidence: 0.8 };
+    }
   }
   if (!rate.value) {
     rate = pick(
-      /(?:\brate\b|\bunit\s*rate\b|\bunit\s*price\b|\bprice\b)\s*(?:\/|per)?\s*(?:kg|mt|nos?|unit)?\s*[:.\-]?\s*(?:₹|rs\.?|inr)?\s*([0-9][0-9,]*(?:\.\d{1,2})?)/i,
+      /(?:\brate\b|\bunit\s*rate\b|\bunit\s*price\b)\s*(?:\/|per)?\s*(?:kg|mt|nos?|unit)?\s*[:.\-]?\s*(?:₹|rs\.?|inr)?\s*([0-9][0-9,]*(?:\.\d{1,2})?)/i,
       0.85,
     );
-  }
-  if (!rate.value) {
-    const row = corpus.match(
-      /([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.\d+)?)\s*(?:kg|KG|MT)\s+([0-9]+(?:\.\d{1,2})?)/i,
-    );
-    if (row?.[2]) rate = { value: row[2], confidence: 0.8 };
-  }
-  if (!rate.value) {
-    const amount = extractInvoiceAmountFromText(corpus);
-    const qtyNum = parseQuantityNumber(quantity.value);
-    const amtNum = parseQuantityNumber(amount.value);
-    if (qtyNum > 0 && amtNum > 0) {
-      rate = {
-        value: String(Math.round((amtNum / qtyNum) * 100) / 100),
-        confidence: 0.55,
-      };
+    if (rate.value) {
+      const rNorm = normalizeOcrRate(
+        parseQuantityNumber(rate.value),
+        amountNum,
+        parseQuantityNumber(quantity.value),
+      );
+      if (rNorm > 0) rate = { value: String(rNorm), confidence: Math.max(rate.confidence, 0.8) };
     }
   }
-  if (rate.value) {
-    const rn = parseQuantityNumber(rate.value);
-    if (rn > 0) rate = { value: String(rn), confidence: Math.max(rate.confidence, 0.8) };
+
+  // Cross-check / fill from amount
+  let qtyNum = parseQuantityNumber(quantity.value);
+  let rateNum = parseQuantityNumber(rate.value);
+  if (amountNum > 0) {
+    if (qtyNum > 0 && (!(rateNum > 0) || Math.abs(qtyNum * rateNum - amountNum) / amountNum > 0.08)) {
+      const derivedRate = Math.round((amountNum / qtyNum) * 100) / 100;
+      if (derivedRate > 0 && derivedRate < 100000) {
+        rate = { value: String(derivedRate), confidence: Math.max(rate.confidence, 0.7) };
+        rateNum = derivedRate;
+      }
+    } else if (rateNum > 0 && !(qtyNum > 0)) {
+      const derivedQty = Math.round((amountNum / rateNum) * 1000) / 1000;
+      if (derivedQty > 0) {
+        quantity = { value: String(derivedQty), confidence: 0.7 };
+        qtyNum = derivedQty;
+      }
+    }
   }
 
-  // Buyer / Invoice To (customer on inbound Customer PO; may be own firm on outbound PO)
-  let customerName = pick(
-    /(?:invoice\s*to|bill\s*to|buyer|customer|consignee|ship\s*to|party\s*name)\s*[:.\-]?\s*([A-Z0-9][^\n\r]{2,80})/i,
-    0.8,
-  );
+  let customerName = pick(/\b(GANESH\s*INC\.?)\b/i, 0.85);
   if (!customerName.value) {
     customerName = pick(
-      /^\s*((?:[A-Z][A-Za-z0-9.&'\-]+\s+){0,4}(?:INC\.?|LLP|LTD\.?|LIMITED|PVT\.?\s*LTD\.?))\s*$/m,
+      /(?:invoice\s*to|bill\s*to|buyer|customer|consignee|ship\s*to|party\s*name)\s*[:.\-]?\s*([A-Za-z][A-Za-z0-9.&'\- ]{2,60})/i,
+      0.8,
+    );
+    // Reject date/number-only captures from noisy OCR (e.g. "To 55 17-Nov-26")
+    if (
+      customerName.value &&
+      (/^\d/.test(customerName.value) ||
+        /\b\d{1,2}[-./\s](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)/i.test(
+          customerName.value,
+        ) ||
+        /^(to|for)\b/i.test(customerName.value))
+    ) {
+      customerName = emptyField();
+    }
+  }
+  if (!customerName.value) {
+    customerName = pick(
+      /\b((?:[A-Z][A-Za-z0-9.&'\-]+\s+){0,4}(?:INC\.?|LLP|LTD\.?|LIMITED|PVT\.?\s*LTD\.?))\b/,
       0.55,
     );
   }

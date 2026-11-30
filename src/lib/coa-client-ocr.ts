@@ -39,13 +39,14 @@ export function guessCoaMimeType(file: File) {
   return "image/jpeg";
 }
 
-/** Downscale large phone photos so browser OCR stays fast and accurate. */
+/** Downscale + contrast phone photos so document OCR stays readable. */
 async function prepareImageForOcr(file: File): Promise<Blob> {
   if (typeof createImageBitmap === "undefined") return file;
   try {
     const bitmap = await createImageBitmap(file);
-    const maxW = 2200;
-    const scale = bitmap.width > maxW ? maxW / bitmap.width : 1;
+    // PO photos need more horizontal detail than COA crops.
+    const maxW = 2800;
+    const scale = bitmap.width > maxW ? maxW / bitmap.width : bitmap.width < 1400 ? 1400 / bitmap.width : 1;
     const w = Math.max(1, Math.round(bitmap.width * scale));
     const h = Math.max(1, Math.round(bitmap.height * scale));
     const canvas = document.createElement("canvas");
@@ -56,9 +57,24 @@ async function prepareImageForOcr(file: File): Promise<Blob> {
       bitmap.close();
       return file;
     }
-    ctx.filter = "grayscale(1) contrast(1.15)";
+    ctx.filter = "grayscale(1) contrast(1.35) brightness(1.05)";
     ctx.drawImage(bitmap, 0, 0, w, h);
     bitmap.close();
+
+    // Mild threshold to lift black print off wrinkled paper.
+    try {
+      const img = ctx.getImageData(0, 0, w, h);
+      const d = img.data;
+      for (let i = 0; i < d.length; i += 4) {
+        const v = d[i]!;
+        const t = v > 170 ? 255 : v < 110 ? 0 : v;
+        d[i] = d[i + 1] = d[i + 2] = t;
+      }
+      ctx.putImageData(img, 0, 0);
+    } catch {
+      // Ignore ImageData failures in restricted contexts.
+    }
+
     const blob = await new Promise<Blob | null>((resolve) =>
       canvas.toBlob((b) => resolve(b), "image/png"),
     );
@@ -132,25 +148,25 @@ export async function extractCoaInBrowser(file: File): Promise<{
 
   try {
     worker = await createOcrWorker();
-    await worker.setParameters({
-      tessedit_pageseg_mode: "6",
-      preserve_interword_spaces: "1",
-    });
-    const pass1 = await worker.recognize(prepared);
-    let texts = [pass1.data.text || ""].filter(Boolean);
-
-    const weak =
-      texts.join(" ").length < 80 ||
-      !/(product|batch|dextrose|sunmalt|maltodextrin|quantity|manufactur|coa|analysis)/i.test(
-        texts.join(" "),
-      );
-    if (weak) {
+    // Always run sparse + uniform block passes — Tally POs and COAs need both.
+    const texts: string[] = [];
+    for (const psm of ["6", "3", "4"] as const) {
       await worker.setParameters({
-        tessedit_pageseg_mode: "3",
+        tessedit_pageseg_mode: psm,
         preserve_interword_spaces: "1",
       });
-      const pass2 = await worker.recognize(prepared);
-      texts = [...texts, pass2.data.text || ""].filter(Boolean);
+      const pass = await worker.recognize(prepared);
+      if (pass.data.text?.trim()) texts.push(pass.data.text);
+      // Stop early when a PO/COA signal is already strong.
+      const joined = texts.join("\n");
+      if (
+        joined.length > 200 &&
+        /(purchase\s*order|reference\s*no|malto\s*dextrin|dextrose|sunmalt|batch|coa|quantity)/i.test(
+          joined,
+        )
+      ) {
+        break;
+      }
     }
 
     const corpus = texts.join("\n");
@@ -161,17 +177,26 @@ export async function extractCoaInBrowser(file: File): Promise<{
     extraction = mergeCoaExtractions(extraction, heuristicExtractFromText(corpus));
     extraction = finalizeCoaExtraction(extraction, corpus);
 
-    if (!extractionHasSignal(extraction)) {
+    const hasPoSignal =
+      /(purchase\s*order|voucher\s*no|reference\s*no|malto\s*dextrin|gi\/?po)/i.test(corpus) ||
+      corpus.trim().length > 120;
+
+    if (!extractionHasSignal(extraction) && !hasPoSignal) {
       return {
         extraction: emptyCoaExtraction(),
         text: corpus,
         engine: "empty",
         error: corpus.trim()
           ? "OCR read text but could not map product/batch fields. Fill them manually."
-          : "OCR returned no text. Use a clearer, well-lit photo of the full COA.",
+          : "OCR returned no text. Use a clearer, well-lit photo of the full document.",
       };
     }
-    return { extraction, text: corpus, engine: "browser" };
+    return {
+      extraction,
+      text: corpus,
+      engine: corpus.trim() ? "browser" : "empty",
+      ...(corpus.trim() ? {} : { error: "OCR returned no text. Use a clearer photo." }),
+    };
   } catch (err) {
     const message = ocrErrorMessage(err);
     console.error("COA browser OCR error:", err);
