@@ -44,9 +44,41 @@ export function guessCoaMimeType(file: File) {
   return "image/jpeg";
 }
 
+type PdfTextItem = {
+  str?: string;
+  hasEOL?: boolean;
+  transform?: number[];
+};
+
+/** Rebuild page text with real line breaks from pdf.js item positions. */
+function textContentToLines(items: PdfTextItem[]) {
+  const lines: string[] = [];
+  let current = "";
+  let lastY: number | null = null;
+  for (const item of items) {
+    const str = item.str || "";
+    const y = Array.isArray(item.transform) ? item.transform[5] : null;
+    if (lastY !== null && y !== null && Math.abs(y - lastY) > 4) {
+      if (current.trim()) lines.push(current.replace(/\s+/g, " ").trim());
+      current = "";
+    } else if (item.hasEOL && current.trim()) {
+      lines.push(current.replace(/\s+/g, " ").trim());
+      current = "";
+      lastY = y;
+      if (str) current = str;
+      continue;
+    }
+    current = current ? `${current}${str ? ` ${str}` : ""}` : str;
+    if (y !== null) lastY = y;
+  }
+  if (current.trim()) lines.push(current.replace(/\s+/g, " ").trim());
+  return lines;
+}
+
 /**
  * Extract selectable text from a digital PDF in the browser (no server needed).
  * Uses pdfjs with workers disabled so CSP `script-src 'self'` still works.
+ * Customer POs: prefer first pages (header + line items); skip long T&C tails.
  */
 export async function extractPdfTextInBrowser(file: File): Promise<{
   text: string;
@@ -66,16 +98,15 @@ export async function extractPdfTextInBrowser(file: File): Promise<{
     } as never);
     const pdf = await loadingTask.promise;
     const pages: string[] = [];
-    const maxPages = Math.min(pdf.numPages, 8);
+    // First 3 pages cover PO header + lines; later pages are usually T&C.
+    const maxPages = Math.min(pdf.numPages, 3);
     for (let i = 1; i <= maxPages; i += 1) {
       const page = await pdf.getPage(i);
       const content = await page.getTextContent();
-      const line = (content.items as Array<{ str?: string }>)
-        .map((item) => item.str || "")
-        .join(" ");
-      if (line.trim()) pages.push(line);
+      const lines = textContentToLines(content.items as PdfTextItem[]);
+      if (lines.length) pages.push(lines.join("\n"));
     }
-    const text = pages.join("\n").replace(/[ \t]+\n/g, "\n").trim();
+    const text = pages.join("\n\n").replace(/\n{3,}/g, "\n\n").trim();
     return {
       text,
       ...(text

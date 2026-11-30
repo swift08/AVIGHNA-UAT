@@ -566,6 +566,7 @@ export function extractCustomerPoFields(text: string): {
   const buyerPatterns: RegExp[] = [
     /Billing\s*Address\s*\(?\s*Buyer\s*\)?\s*\n+([A-Za-z0-9][^\n]{3,80})/i,
     /Bill\s*To\s*[:.\-]?\s*\n*([A-Za-z0-9][^\n]{3,80})/i,
+    /\b(P\s*D\s*NAVKAR\s+BIO[- ]?CHEM(?:\s+PVT\.?\s*LTD\.?)?(?:-HAROHALLI)?)\b/i,
     /(?:^|\n)((?:SOUTHERN\s+BAKERIES(?:\s+PVT\.?\s*LTD\.?)?|ZENFOLD\s+SUSTAINABLE[^\n]{0,40}|PROVA\s+FLAVOURS[^\n]{0,40}|SRIVEDA\s+SATTVA[^\n]{0,40}|JANATHA\s+FISH\s+MEAL\s+AND\s+OIL\s+PRODUCTS|VIJAYKANT\s+DAIRY[^\n]{0,40}|MEGHRAJ\s+FOOD[^\n]{0,60}|PAGARIYA\s+FOOD[^\n]{0,40}|DAIRY\s+CLASSIC[^\n]{0,50}|P\s*D\s*NAVKAR[^\n]{0,50}|ATHARVA\s+ASSOCIATES)[^\n]{0,40})/i,
     /(?:Buyer'?s?\s*Name|Buyer's\s*Name)\s*[:.\-]?\s*([A-Za-z0-9][^\n]{3,80})/i,
   ];
@@ -890,6 +891,59 @@ export function extractCustomerPoFields(text: string): {
   }
 
   return { poNumber, poDate, productName, quantity, rate, customerName, unit, lineAmount };
+}
+
+/**
+ * Hosted browsers sometimes fail PDF text extract — recover key fields from the file name.
+ * e.g. "PO-2000001941 - MALTO DEXTRIN 15000 KGS GANESH INC.PDF"
+ */
+export function extractHintsFromCustomerPoFileName(fileName: string): {
+  poNumber: CoaField;
+  productName: CoaField;
+  quantity: CoaField;
+} {
+  const name = (fileName || "").replace(/\.[^.]+$/, "").replace(/[_]+/g, " ");
+  let poNumber = emptyField();
+  const poHit =
+    name.match(/\bPO[-_/]?(\d{6,12})\b/i) ||
+    name.match(/\b(JFMGPO\d+(?:\/\d+)?)\b/i) ||
+    name.match(/\b(POBLR[\/_]?\d{2}[\/_]?[A-Z0-9]+)\b/i) ||
+    name.match(/\b(PO-\d{2}-\d{2}\/\d+)\b/i) ||
+    name.match(/\b(MFPIPL[A-Z0-9\-]+)\b/i) ||
+    name.match(/\b(\d{8,12})\b/);
+  if (poHit?.[1]) {
+    poNumber = { value: poHit[1].replace(/\s+/g, ""), confidence: 0.72 };
+  }
+
+  let productName = emptyField();
+  const prod = name.match(
+    /(malto\s*dextrin(?:e)?|sunmalt|dextrose\s*mono(?:hydrate)?|dextrose\s*anhydrous|liquid\s*glucose|sorbitol(?:-?IP)?|maize\s*starch)/i,
+  );
+  if (prod?.[1]) {
+    const n = normalizeCustomerPoProductName(prod[1]);
+    if (n) productName = { value: n, confidence: 0.7 };
+  }
+
+  let quantity = emptyField();
+  const qty = name.match(/\b(\d{1,3}(?:,\d{3})+|\d{3,7})\s*(?:KGS?|Kg)\b/i);
+  if (qty?.[1]) {
+    const qn = parseQuantityNumber(qty[1]);
+    if (qn >= 10 && qn <= 500000) quantity = { value: String(qn), confidence: 0.7 };
+  }
+
+  return { poNumber, productName, quantity };
+}
+
+/** Merge weak filename hints only into empty customer-PO fields. */
+export function applyCustomerPoFileNameHints(
+  fields: ReturnType<typeof extractCustomerPoFields>,
+  fileName: string,
+) {
+  const hints = extractHintsFromCustomerPoFileName(fileName);
+  if (!fields.poNumber.value && hints.poNumber.value) fields.poNumber = hints.poNumber;
+  if (!fields.productName.value && hints.productName.value) fields.productName = hints.productName;
+  if (!fields.quantity.value && hints.quantity.value) fields.quantity = hints.quantity;
+  return fields;
 }
 
 /** Buyer (customer) profile fields from an inbound PO — never vendor / Ganesh Inc. */

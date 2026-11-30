@@ -10,6 +10,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import {
+  applyCustomerPoFileNameHints,
   extractBuyerProfileFromPo,
   extractCustomerPoFields,
   fieldStatus,
@@ -242,26 +243,27 @@ export async function readCustomerPoFromFile(opts: {
     }
 
     const res = serverExtraction;
-    if (res?.ok && res.text?.trim() && res.text.length > sourceText.length) {
-      sourceText = res.text;
-    }
-    if (res?.ok) {
-      const finalized = finalizeCoaExtraction(res.extraction, sourceText);
-      sourceText = [
-        sourceText,
-        finalized.productName.value || "",
-        finalized.dispatchQuantity.value || "",
-        finalized.invoiceNumber.value || "",
-        finalized.invoiceDate.value || "",
-        finalized.invoiceAmount.value || "",
-        finalized.supplierName.value || "",
-      ]
-        .filter(Boolean)
-        .join("\n");
+    const serverText = res?.ok && res.text?.trim() ? res.text.trim() : "";
+    // Prefer server PDF text when browser extract is empty/short, or when browser
+    // text does not yield a PO number (common on hosted pdf.js builds).
+    if (serverText) {
+      const browserWeak =
+        sourceText.trim().length < 120 ||
+        !extractCustomerPoFields(sourceText).poNumber.value;
+      if (browserWeak || serverText.length > sourceText.trim().length + 40) {
+        sourceText = serverText;
+      }
     }
 
-    const fields = extractCustomerPoFields(sourceText || ocrText || "");
-    if (res?.ok) {
+    let fields = extractCustomerPoFields(sourceText || ocrText || "");
+    fields = applyCustomerPoFileNameHints(fields, file.name);
+
+    // Only borrow COA heuristics when the PO parser already found a real product line.
+    // Otherwise hosted COA fallback invents junk (e.g. rate "2") and hides PO fields.
+    const poHasSignal = Boolean(
+      fields.poNumber.value || fields.productName.value || fields.quantity.value,
+    );
+    if (res?.ok && poHasSignal) {
       if (!fields.productName.value && res.extraction.productName.value) {
         fields.productName = res.extraction.productName;
       }
@@ -269,13 +271,7 @@ export async function readCustomerPoFromFile(opts: {
         const q =
           parseQuantityNumber(res.extraction.dispatchQuantity.value) ||
           parseQuantityNumber(res.extraction.batchQuantity.value);
-        if (q > 0) fields.quantity = { value: String(q), confidence: 0.7 };
-      }
-      if (!fields.customerName.value && res.extraction.supplierName.value) {
-        const supplier = res.extraction.supplierName.value || "";
-        if (!/ambuja|exports\s*ltd|manufacturer/i.test(supplier)) {
-          fields.customerName = res.extraction.supplierName;
-        }
+        if (q >= 10 && q <= 500000) fields.quantity = { value: String(q), confidence: 0.7 };
       }
       if (!fields.poDate.value && res.extraction.invoiceDate.value) {
         const iso = normalizeDateValue(res.extraction.invoiceDate.value);
@@ -284,20 +280,14 @@ export async function readCustomerPoFromFile(opts: {
           confidence: res.extraction.invoiceDate.confidence,
         };
       }
-      if (!fields.poNumber.value && res.extraction.invoiceNumber.value) {
-        fields.poNumber = {
-          value: res.extraction.invoiceNumber.value,
-          confidence: Math.min(res.extraction.invoiceNumber.confidence, 0.55),
-        };
-      }
       if (!fields.rate.value && res.extraction.invoiceAmount.value) {
         const amount = parseQuantityNumber(res.extraction.invoiceAmount.value);
         const qty = parseQuantityNumber(fields.quantity.value);
-        if (amount > 0 && qty > 0) {
-          fields.rate = {
-            value: String(Math.round((amount / qty) * 100) / 100),
-            confidence: 0.55,
-          };
+        if (amount > 0 && qty >= 10) {
+          const derived = Math.round((amount / qty) * 100) / 100;
+          if (derived >= 5 && derived < 50000) {
+            fields.rate = { value: String(derived), confidence: 0.55 };
+          }
         }
       }
     }
