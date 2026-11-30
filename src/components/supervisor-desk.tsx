@@ -80,7 +80,7 @@ const DESK_META: Record<
   },
   logistics: {
     eyebrow: "Logistics desk",
-    subtitle: "Dispatch, inbound, and movement for today.",
+    subtitle: "Your trips and deliveries for today.",
     tasksTo: "/logistics",
   },
 };
@@ -203,10 +203,11 @@ export function SupervisorDesk({
   ];
   const invTotal = invSegments.reduce((s, x) => s + x.count, 0) || 1;
 
-  const showInventory = deskRole !== "sales";
+  const showInventory = deskRole === "supervisor" || deskRole === "super_admin";
   const showPayables = deskRole === "supervisor" || deskRole === "super_admin";
   const showCash = deskRole !== "logistics";
   const showAttentionHealth = deskRole === "supervisor" || deskRole === "super_admin";
+  const showTripsGlance = deskRole === "logistics";
 
   const attention: AttentionItem[] = [];
 
@@ -523,31 +524,21 @@ export function SupervisorDesk({
               to: "/logistics",
             },
             {
-              id: "inbound",
-              Icon: ArrowDownLeft,
-              value: String(inboundCount),
-              label: "Inbound today",
-              badge: inboundCount > 0 ? "On track" : "Clear",
-              tone: inboundCount > 0 ? "ok" : "muted",
-              to: "/purchases",
-            },
-            {
-              id: "stock",
-              Icon: Package,
-              value: `${lowStockCount.toLocaleString("en-IN")} SKUs`,
-              label: "Low or out of stock",
-              badge: lowStockCount > 0 ? "Needs action" : "Clear",
-              tone: lowStockCount > 0 ? "danger" : "ok",
-              to: "/inventory",
-              search: { stock: "reorder" },
-            },
-            {
               id: "active",
               Icon: ShoppingBag,
               value: String(activeOrdersCount),
               label: "Active orders",
               badge: activeOrdersCount > 0 ? "Open" : "Clear",
               tone: activeOrdersCount > 0 ? "ok" : "muted",
+              to: "/orders",
+            },
+            {
+              id: "today",
+              Icon: CalendarDays,
+              value: String(ordersTodayCount),
+              label: "Orders today",
+              badge: ordersTodayCount > 0 ? "Today" : "None",
+              tone: ordersTodayCount > 0 ? "ok" : "muted",
               to: "/orders",
             },
           ]
@@ -636,7 +627,7 @@ export function SupervisorDesk({
         ? [
             {
               id: "stage",
-              title: "Stage for dispatch",
+              title: "Pick up ready loads",
               detail:
                 pendingDispatchCount === 0
                   ? "0 ready"
@@ -646,7 +637,7 @@ export function SupervisorDesk({
             },
             {
               id: "dispatch",
-              title: "Dispatch vehicles",
+              title: "Deliver on the road",
               detail:
                 outForDeliveryCount === 0
                   ? "0 on road"
@@ -655,18 +646,18 @@ export function SupervisorDesk({
               to: "/logistics",
             },
             {
-              id: "inbound",
-              title: "Receive inbound",
-              detail: inboundCount === 0 ? "0 expected" : `${inboundCount} expected`,
-              done: inboundCount === 0,
-              to: "/purchases",
+              id: "pod",
+              title: "Confirm delivery / POD",
+              detail: "Mark complete or failed",
+              done: outForDeliveryCount === 0,
+              to: "/logistics",
             },
             {
-              id: "stock",
-              title: "Check pick stock",
-              detail: lowStockCount === 0 ? "Stock OK" : `${lowStockCount} low SKUs`,
-              done: lowStockCount === 0,
-              to: "/inventory",
+              id: "orders",
+              title: "Check open orders",
+              detail: activeOrdersCount === 0 ? "0 open" : `${activeOrdersCount} open`,
+              done: activeOrdersCount === 0,
+              to: "/orders",
             },
           ]
         : [
@@ -917,6 +908,38 @@ export function SupervisorDesk({
               <ArrowRight className="size-3.5" />
             </Link>
           </section>
+        ) : showTripsGlance ? (
+          <section className="sd-ref-panel">
+            <div className="sd-ref-panel-head">
+              <div>
+                <h2>Trips at a glance</h2>
+                <p>
+                  <strong>{outForDeliveryCount}</strong> on the road
+                </p>
+              </div>
+            </div>
+            <ul className="sd-ref-inv-legend">
+              <li>
+                <i className="tone-reorder" />
+                <span className="sd-ref-inv-label">Ready to dispatch</span>
+                <strong>{pendingDispatchCount}</strong>
+              </li>
+              <li>
+                <i className="tone-low" />
+                <span className="sd-ref-inv-label">Out for delivery</span>
+                <strong>{outForDeliveryCount}</strong>
+              </li>
+              <li>
+                <i className="tone-healthy" />
+                <span className="sd-ref-inv-label">Active orders</span>
+                <strong>{activeOrdersCount}</strong>
+              </li>
+            </ul>
+            <Link to="/logistics" className="sd-ref-text-link">
+              Open my trips
+              <ArrowRight className="size-3.5" />
+            </Link>
+          </section>
         ) : (
           <section className="sd-ref-panel">
             <div className="sd-ref-panel-head">
@@ -1008,7 +1031,7 @@ export function SupervisorDesk({
             <div className="sd-ref-panel-head">
               <div>
                 <h2>Movement snapshot</h2>
-                <p>Dispatch and inbound at a glance</p>
+                <p>Dispatch and on-road trips</p>
               </div>
             </div>
             <div className="sd-ref-cash">
@@ -1021,13 +1044,13 @@ export function SupervisorDesk({
                   <span className="sd-ref-cash-amount">{pendingDispatchCount}</span>
                 </span>
               </Link>
-              <Link to="/purchases" className="sd-ref-cash-row is-out">
+              <Link to="/logistics" className="sd-ref-cash-row is-out">
                 <span className="sd-ref-cash-icon" aria-hidden="true">
-                  <ArrowDownLeft className="size-4" />
+                  <Truck className="size-4" />
                 </span>
                 <span className="sd-ref-cash-copy">
-                  <span className="sd-ref-cash-label">Inbound today</span>
-                  <span className="sd-ref-cash-amount">{inboundCount}</span>
+                  <span className="sd-ref-cash-label">Out for delivery</span>
+                  <span className="sd-ref-cash-amount">{outForDeliveryCount}</span>
                 </span>
               </Link>
             </div>

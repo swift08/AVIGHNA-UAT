@@ -4649,7 +4649,7 @@ export async function assignOrderVehicle(
   const updates = {
     transport_mode: "Logistics / Assigned Vehicle" as const,
     assigned_vehicle: matchedVehicle?.plate_number || vehicleNo,
-    assigned_driver: payload.driverName || matchedVehicle?.driver_name || "Warehouse Supervisor",
+    assigned_driver: payload.driverName || matchedVehicle?.driver_name || "Logistics Driver",
     assigned_driver_phone: payload.driverPhone || matchedVehicle?.driver_phone,
   };
 

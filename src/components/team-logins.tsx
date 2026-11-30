@@ -473,8 +473,8 @@ export function TeamLogins() {
         <h3 className="text-sm font-bold">Team logins</h3>
         <p className="mt-1 text-xs text-muted-foreground">
           {owner
-            ? "Pick a fixed job role (Sales, Logistics, …), then tweak the permission matrix. Changing features never converts the role to Custom."
-            : "Propose a fixed job role and features. Super Admin must approve before the login becomes active."}
+            ? "Create Sales, Logistics / Driver, or Supervisor logins, then tweak permissions. Drivers created here can be assigned on vehicles and dispatch."
+            : "Propose Sales, Logistics / Driver, or Supervisor. Super Admin must approve before they can sign in."}
         </p>
       </div>
 
@@ -527,9 +527,16 @@ export function TeamLogins() {
             {assignableRoles.map((r) => (
               <option key={r} value={r}>
                 {ROLE_NAMES[r]}
+                {r === "logistics" ? " — trips, POD, driver app" : ""}
               </option>
             ))}
           </select>
+          {role === "logistics" ? (
+            <span className="text-[11px] text-muted-foreground">
+              After creating this login, open Administration → Vehicles and assign the driver, or
+              allot them when dispatching an order.
+            </span>
+          ) : null}
         </label>
         <fieldset className="sm:col-span-2 grid gap-2 sm:grid-cols-2">
           <legend className="text-xs font-semibold mb-1">

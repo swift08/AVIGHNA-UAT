@@ -25,7 +25,7 @@ export const ROLE_NAMES: Record<RoleType, string> = {
   supervisor: "Supervisor",
   /** @deprecated Merged into Supervisor — kept for legacy logins / metadata. */
   accounts: "Supervisor",
-  logistics: "Warehouse Supervisor",
+  logistics: "Logistics / Driver",
   custom: "Custom access",
 };
 
@@ -99,8 +99,8 @@ export const ACCESS_FEATURES: AccessFeature[] = [
   },
   {
     id: "logistics",
-    name: "Logistics",
-    description: "Deliveries, dispatch, and proof of delivery only",
+    name: "Logistics / Driver",
+    description: "Driver app: assigned trips, navigation, and proof of delivery",
     permissions: [
       "logistics.view",
       "logistics.dispatch",
@@ -253,7 +253,7 @@ export function featuresCreatorCanAssign(role: RoleType | undefined): string[] {
 
 export function rolesCreatorCanAssign(role: RoleType | undefined): RoleType[] {
   if (role === "super_admin") {
-    return ["super_admin", "sales", "supervisor", "logistics"];
+    return ["sales", "logistics", "supervisor", "super_admin"];
   }
   // Supervisors may propose fixed job roles; Super Admin still must approve.
   // Accounts is no longer assignable — merged into supervisor.
@@ -478,7 +478,7 @@ export const SYSTEM_USERS: UserProfile[] = [
     email: "logistics@avighna.com",
     phone: "+91 98450 33445",
     role: "logistics",
-    roleName: "Warehouse Supervisor",
+    roleName: ROLE_NAMES.logistics,
     initials: "MP",
     company: "ganesh",
     permissions: ROLE_PERMISSIONS.logistics,

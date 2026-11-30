@@ -409,34 +409,34 @@ function Overview() {
         }
         actions={
           <>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
                 <Button variant="outline" size="sm" className="h-9 text-xs max-w-full rounded-[10px]">
-                  <CalendarDays className="shrink-0" />
-                  <span className="desktop-only truncate">
-                    {period === "This year" ? "01 Jan – 31 Dec, 2026" : "01 Oct – 31 Oct, 2026"}
-                  </span>
-                  <span className="hidden max-sm:inline">{period}</span>
-                  <ChevronDown className="size-3 shrink-0" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={() => setPeriod("This year")}>This year</DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => setPeriod("This month")}>
-                  This month
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-            <Button
-              variant="outline"
-              size="icon"
+                <CalendarDays className="shrink-0" />
+                <span className="desktop-only truncate">
+                  {period === "This year" ? "01 Jan – 31 Dec, 2026" : "01 Oct – 31 Oct, 2026"}
+                </span>
+                <span className="hidden max-sm:inline">{period}</span>
+                <ChevronDown className="size-3 shrink-0" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={() => setPeriod("This year")}>This year</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setPeriod("This month")}>
+                This month
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <Button
+            variant="outline"
+            size="icon"
               className="size-9 rounded-[10px]"
-              title="Customize overview"
-              aria-label="Customize overview"
-              onClick={() => setCustomize(true)}
-            >
-              <SlidersHorizontal />
-            </Button>
+            title="Customize overview"
+            aria-label="Customize overview"
+            onClick={() => setCustomize(true)}
+          >
+            <SlidersHorizontal />
+          </Button>
           </>
         }
       />

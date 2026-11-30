@@ -736,6 +736,7 @@ export function ModuleWorkspace({
   const [truckPlate, setTruckPlate] = useState("");
   const [truckDriverName, setTruckDriverName] = useState("");
   const [truckDriverPhone, setTruckDriverPhone] = useState("");
+  const [truckDriverCustom, setTruckDriverCustom] = useState(false);
   const [truckCapacity, setTruckCapacity] = useState("2.5 Tons");
   const [truckCompanyId, setTruckCompanyId] = useState("all");
   const [truckStatus, setTruckStatus] = useState<VehicleStatus>("Available / At Godown");
@@ -890,13 +891,21 @@ export function ModuleWorkspace({
 
   useEffect(() => {
     if (currentUser?.role !== "super_admin" && currentUser?.role !== "supervisor") return;
+    const seedDrivers = SYSTEM_USERS.filter((user) => user.role === "logistics").map((user) => ({
+      name: user.name,
+      phone: user.phone || "",
+    }));
+    setDriverChoices((current) => {
+      const names = new Set(current.map((item) => item.name));
+      return [...current, ...seedDrivers.filter((item) => !names.has(item.name))];
+    });
     listStaffLogins()
       .then((res) => {
         if (!res.ok) return;
         const activeCount = res.users.filter((u) => u.status === "Active").length;
         setActiveUsersCount(activeCount > 0 ? activeCount : 1);
         const extras = res.users
-          .filter((user) => user.role === "logistics")
+          .filter((user) => user.role === "logistics" && user.status === "Active")
           .map((user) => ({ name: user.name, phone: user.phone }));
         setDriverChoices((current) => {
           const names = new Set(current.map((item) => item.name));
@@ -931,7 +940,11 @@ export function ModuleWorkspace({
     inventory: "Inventory intelligence",
     purchases: "Purchases",
     logistics:
-      isSuperAdmin || isSupervisor ? "Out for delivery" : "Dispatch control",
+      isSuperAdmin || isSupervisor
+        ? "Out for delivery"
+        : currentUser?.role === "logistics"
+          ? "My deliveries"
+          : "Dispatch control",
     accounts: isSalesCollector ? "Payments due" : "Accounts",
     credit: "Credit control",
     analytics: isSupervisor
@@ -960,7 +973,9 @@ export function ModuleWorkspace({
     logistics:
       isSuperAdmin || isSupervisor
         ? "Who is out for delivery, and where the trip is going — view only."
-        : "Keep your deliveries moving.",
+        : currentUser?.role === "logistics"
+          ? "Assigned trips, destinations, and proof of delivery."
+          : "Keep your deliveries moving.",
     accounts: isSalesCollector
       ? "See outstanding invoices, collect payments in the field, and track receipts."
       : "Receivables and Payables in one place. Raise invoices, collect customer payments, and record supplier payments. PDFs live in Documents.",
@@ -1992,6 +2007,7 @@ export function ModuleWorkspace({
     setTruckPlate("");
     setTruckDriverName("");
     setTruckDriverPhone("");
+    setTruckDriverCustom(false);
     setTruckCapacity("2.5 Tons");
     setTruckCompanyId(company !== "all" ? company : "asian");
     setTruckStatus("Available / At Godown");
@@ -2002,8 +2018,12 @@ export function ModuleWorkspace({
     setEditingVehicle(veh);
     setTruckName(veh.make_model || veh.name || "");
     setTruckPlate(veh.plate_number || "");
-    setTruckDriverName(veh.assigned_driver_name || veh.driver_name || "");
+    const driver = veh.assigned_driver_name || veh.driver_name || "";
+    setTruckDriverName(driver);
     setTruckDriverPhone(veh.assigned_driver_phone || veh.driver_phone || "");
+    setTruckDriverCustom(
+      Boolean(driver) && !driverChoices.some((choice) => choice.name === driver),
+    );
     setTruckCapacity(veh.capacity || "2.5 Tons");
     setTruckCompanyId(veh.company_id || "all");
     setTruckStatus(veh.status || "Available / At Godown");
@@ -7143,8 +7163,9 @@ export function ModuleWorkspace({
         ) : (
         <>
           <p className="text-xs text-muted-foreground mb-4">
-            Owner adds companies, login IDs with the features each person needs, and fleet trucks.
-            Sales and supervisors allot a vehicle, then a driver, on the Order desk.
+            Create Sales and Logistics / Driver logins under Team logins. Add fleet vehicles and
+            assign a driver login to each truck. On the Order desk, allot a vehicle (driver fills
+            in from the vehicle) for dispatch.
           </p>
 
           <div className="kpi-grid mb-6">
@@ -7565,13 +7586,13 @@ export function ModuleWorkspace({
               <div className="space-y-6">
                 {/* Header & Sub-Tabs */}
                 <div className="flex flex-wrap justify-between items-center gap-3">
-                  <div>
+                  <div className="min-w-0">
                     <h2 className="text-lg font-bold text-foreground">
-                      {isDriver ? "Driver Delivery Portal" : "Logistics & Fleet Operations"}
+                      {isDriver ? "My trips" : "Logistics & Fleet Operations"}
                     </h2>
                     <p className="text-xs text-muted-foreground mt-0.5">
                       {isDriver
-                        ? `Logged in as Driver: ${currentUser?.name || "Mahesh Patel"} — Showing your assigned trips only.`
+                        ? `${driverTrips.length} trip${driverTrips.length === 1 ? "" : "s"} assigned to you`
                         : "Centralized vehicle assignment, delivery tracking, and POD verification."}
                     </p>
                   </div>
@@ -7600,25 +7621,24 @@ export function ModuleWorkspace({
                   )}
                 </div>
 
-                {/* DRIVER NOTICE (If Driver) */}
                 {isDriver && (
-                  <div className="rounded-xl border border-primary/20 bg-primary/5 p-3.5 text-xs flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5">
+                  <div className="logistics-driver-banner rounded-xl border border-primary/20 bg-primary/5 p-3.5 text-xs">
+                    <div className="flex items-start gap-2.5 min-w-0">
                       <span className="flex size-7 items-center justify-center rounded-lg bg-primary/10 text-primary shrink-0">
                         <Truck className="size-4" />
                       </span>
-                      <div>
-                        <p className="font-bold text-foreground">Assigned Delivery Trips</p>
-                        <p className="text-[11px] text-muted-foreground mt-0.5">
-                          Only trips assigned to you by the Order Desk appear here. Open each
-                          delivery item’s analysis report (COA), sales invoices, purchase documents,
-                          navigate to destinations, and record complete, partial, or failed PODs.
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="font-bold text-foreground">Assigned trips</p>
+                          <span className="text-[11px] font-bold text-primary shrink-0 tabular-nums">
+                            {driverTrips.length}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-muted-foreground mt-0.5 leading-snug">
+                          Navigate to the destination and record POD when you finish.
                         </p>
                       </div>
                     </div>
-                    <span className="text-[11px] font-bold text-primary shrink-0">
-                      {driverTrips.length} Trips Assigned
-                    </span>
                   </div>
                 )}
 
@@ -14408,25 +14428,79 @@ export function ModuleWorkspace({
               </select>
             </label>
 
-            <div className="grid grid-cols-2 gap-3">
-              <label className="drawer-field">
-                Default Driver Name
-                <input
-                  value={truckDriverName}
-                  onChange={(e) => setTruckDriverName(e.target.value)}
-                  placeholder="e.g. Mahesh Patel"
-                />
-              </label>
+            <label className="drawer-field">
+              Assign logistics driver
+              <select
+                value={
+                  truckDriverCustom
+                    ? "__custom__"
+                    : driverChoices.some((d) => d.name === truckDriverName)
+                      ? truckDriverName
+                      : ""
+                }
+                onChange={(e) => {
+                  const value = e.target.value;
+                  if (value === "") {
+                    setTruckDriverCustom(false);
+                    setTruckDriverName("");
+                    setTruckDriverPhone("");
+                    return;
+                  }
+                  if (value === "__custom__") {
+                    setTruckDriverCustom(true);
+                    if (driverChoices.some((d) => d.name === truckDriverName)) {
+                      setTruckDriverName("");
+                      setTruckDriverPhone("");
+                    }
+                    return;
+                  }
+                  const match = driverChoices.find((d) => d.name === value);
+                  setTruckDriverCustom(false);
+                  setTruckDriverName(value);
+                  setTruckDriverPhone(match?.phone || "");
+                }}
+              >
+                <option value="">No default driver</option>
+                {driverChoices.length === 0 ? (
+                  <option value="" disabled>
+                    No Logistics / Driver logins yet — create one in Team logins
+                  </option>
+                ) : (
+                  driverChoices.map((driver) => (
+                    <option key={driver.name} value={driver.name}>
+                      {driver.name}
+                      {driver.phone ? ` · ${driver.phone}` : ""}
+                    </option>
+                  ))
+                )}
+                <option value="__custom__">Other name (type below)</option>
+              </select>
+              <span className="text-[11px] text-muted-foreground">
+                Create Logistics / Driver accounts in Team logins, then assign them to the vehicle
+                here. Dispatch will use this driver by default.
+              </span>
+            </label>
 
-              <label className="drawer-field">
-                Driver Contact Phone
-                <input
-                  value={truckDriverPhone}
-                  onChange={(e) => setTruckDriverPhone(e.target.value)}
-                  placeholder="+91 98450 11223"
-                />
-              </label>
-            </div>
+            {truckDriverCustom ? (
+              <div className="grid grid-cols-2 gap-3">
+                <label className="drawer-field">
+                  Driver name
+                  <input
+                    value={truckDriverName}
+                    onChange={(e) => setTruckDriverName(e.target.value)}
+                    placeholder="e.g. Mahesh Patel"
+                  />
+                </label>
+                <label className="drawer-field">
+                  Driver contact phone
+                  <input
+                    value={truckDriverPhone}
+                    onChange={(e) => setTruckDriverPhone(e.target.value)}
+                    placeholder="+91 98450 11223"
+                  />
+                </label>
+              </div>
+            ) : null}
 
             <div className="flex gap-3 pt-4">
               <Button
