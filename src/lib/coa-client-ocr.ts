@@ -57,7 +57,8 @@ function textContentToLines(items: PdfTextItem[]) {
   let lastY: number | null = null;
   for (const item of items) {
     const str = item.str || "";
-    const y = Array.isArray(item.transform) ? item.transform[5] : null;
+    const yRaw = Array.isArray(item.transform) ? item.transform[5] : undefined;
+    const y = typeof yRaw === "number" ? yRaw : null;
     if (lastY !== null && y !== null && Math.abs(y - lastY) > 4) {
       if (current.trim()) lines.push(current.replace(/\s+/g, " ").trim());
       current = "";
