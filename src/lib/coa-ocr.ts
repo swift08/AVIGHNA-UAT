@@ -1209,16 +1209,29 @@ export function extractBuyerProfileFromPo(
       /(?:Billing\s*Address|Bill\s*To)\s*[:.\-]?\s*\n+([A-Za-z0-9][^\n]{10,120}(?:\n[^\n]{5,80}){0,3})/i,
     );
     if (billAddr?.[1] && !isOwnVendorName(billAddr[1])) {
-      address = {
-        value: billAddr[1]
-          .split("\n")
-          .map((l) => l.trim())
-          .filter(Boolean)
-          .join(", ")
-          .replace(/\s+/g, " ")
-          .trim(),
-        confidence: 0.85,
-      };
+      const lines = billAddr[1]
+        .split("\n")
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .filter(
+          (l) =>
+            !/^(?:e-?mail|gstin|gst\s*no|cin|pan|po\s*no|po\s*date|tel|phone|supplier)\b/i.test(
+              l,
+            ) && !/@/.test(l),
+        );
+      // Prefer street lines; keep company name if it is the only line.
+      const streetish = lines.filter(
+        (l) =>
+          /\d/.test(l) ||
+          /(?:plot|road|street|area|nagar|dist|taluk|phase|floor|building)/i.test(l),
+      );
+      const chosen = streetish.length ? streetish : lines.slice(0, 4);
+      if (chosen.length) {
+        address = {
+          value: chosen.join(", ").replace(/\s+/g, " ").trim(),
+          confidence: 0.85,
+        };
+      }
     }
   }
   // Factory / plant address under buyer letterhead
