@@ -473,7 +473,7 @@ export function TeamLogins() {
         <h3 className="text-sm font-bold">Team logins</h3>
         <p className="mt-1 text-xs text-muted-foreground">
           {owner
-            ? "Create Sales, Logistics / Driver, or Supervisor logins, then tweak permissions. Drivers created here can be assigned on vehicles and dispatch."
+            ? "Create Sales, Logistics / Driver, or Supervisor logins, then tweak permissions. Active Logistics / Driver accounts appear in Order Desk assign so trips go to that login."
             : "Propose Sales, Logistics / Driver, or Supervisor. Super Admin must approve before they can sign in."}
         </p>
       </div>
@@ -648,7 +648,7 @@ export function TeamLogins() {
       </div>
 
       <p className="text-[11px] text-muted-foreground">
-        When you assign a trip, the driver name must match this login’s full name.
+        On Logistics → Order Desk, select this login when assigning a trip — it then appears on their Overview and My deliveries.
         {isDemoAuthEnabled()
           ? " Demo local logins are enabled in this environment only."
           : " Use Supabase Auth logins created above."}

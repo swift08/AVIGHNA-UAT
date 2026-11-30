@@ -887,7 +887,7 @@ export function ModuleWorkspace({
   const [activeUsersCount, setActiveUsersCount] = useState<number>(1);
 
   useEffect(() => {
-    if (currentUser?.role !== "super_admin" && currentUser?.role !== "supervisor") return;
+    if (!currentUser || currentUser.role === "logistics") return;
     listStaffLogins()
       .then((res) => {
         if (!res.ok) return;
@@ -900,7 +900,7 @@ export function ModuleWorkspace({
         );
       })
       .catch(() => {});
-  }, [currentUser?.role]);
+  }, [currentUser?.role, currentUser?.id]);
 
   useEffect(() => {
     let interval: ReturnType<typeof setInterval>;
@@ -2465,9 +2465,25 @@ export function ModuleWorkspace({
     }
   };
 
+  const pickDriverLogin = (preferredName?: string | null) => {
+    const preferred = (preferredName || "").trim();
+    const match =
+      (preferred && driverChoices.find((d) => d.name === preferred)) ||
+      (preferred &&
+        driverChoices.find((d) => preferred.toLowerCase().includes(d.name.toLowerCase()))) ||
+      null;
+    if (match) {
+      setDriverName(match.name);
+      setDriverPhone(match.phone || "");
+      return;
+    }
+    setDriverName("");
+    setDriverPhone("");
+  };
+
   const openDispatchModal = (o: DBOrder) => {
-    if (isSuperAdmin || isSupervisor) {
-      toast.error("Logistics is view-only for this role.");
+    if (isSupervisor && !isSuperAdmin) {
+      toast.error("Logistics is view-only for Supervisor.");
       return;
     }
     setSelectedOrderForDispatch(o);
@@ -2477,27 +2493,19 @@ export function ModuleWorkspace({
       setDriverPhone(o.assigned_driver_phone || "");
     } else if (o.assigned_vehicle && o.assigned_vehicle !== "Manufacturer Arranged") {
       setVehicleNo(o.assigned_vehicle);
-      setDriverName(o.assigned_driver || "");
-      setDriverPhone(o.assigned_driver_phone || "");
+      pickDriverLogin(o.assigned_driver);
     } else {
       const avail = dbVehicles.find((v) => v.status !== "Dispatched / On Delivery");
-      if (avail) {
-        setVehicleNo(avail.plate_number);
-        setDriverName(avail.assigned_driver_name || avail.driver_name || "Mahesh Patel");
-        setDriverPhone(avail.assigned_driver_phone || avail.driver_phone || "+91 98450 33445");
-      } else {
-        setVehicleNo("");
-        setDriverName("");
-        setDriverPhone("");
-      }
+      setVehicleNo(avail?.plate_number || "");
+      pickDriverLogin(o.assigned_driver);
     }
     setDispatchModal(true);
   };
 
   const handleDispatchOrder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSuperAdmin || isSupervisor) {
-      toast.error("Logistics is view-only for this role.");
+    if (isSupervisor && !isSuperAdmin) {
+      toast.error("Logistics is view-only for Supervisor.");
       return;
     }
     if (!selectedOrderForDispatch) return;
@@ -7445,19 +7453,21 @@ export function ModuleWorkspace({
         <>
           {(() => {
             const isDriver = currentUser?.role === "logistics";
-            // Super Admin + Supervisor: read-only — out for delivery, by whom, to where.
-            const isLogisticsOversight = isSuperAdmin || isSupervisor;
+            // Supervisor: read-only trip board. Super Admin can assign like Order Desk.
+            const isLogisticsOversight = isSupervisor && !isSuperAdmin;
             const canAssignVehicle =
               !isDriver &&
               !isLogisticsOversight &&
-              (hasPermission("logistics.dispatch") || hasPermission("orders.edit"));
+              (isSuperAdmin ||
+                hasPermission("logistics.dispatch") ||
+                hasPermission("orders.edit"));
 
             // Driver sees ONLY trips explicitly assigned to them
             const driverTrips = isDriver
               ? dbDeliveries.filter((d) =>
-                  d.driver_name
+                  (d.driver_name || "")
                     .toLowerCase()
-                    .includes((currentUser?.name || "Mahesh").toLowerCase()),
+                    .includes((currentUser?.name || "").toLowerCase()),
                 )
               : dbDeliveries;
 
@@ -12813,19 +12823,7 @@ export function ModuleWorkspace({
                     Select Company Fleet Vehicle <span className="text-destructive">*</span>
                     <select
                       value={vehicleNo}
-                      onChange={(e) => {
-                        const plate = e.target.value;
-                        setVehicleNo(plate);
-                        const matched = dbVehicles.find((v) => v.plate_number === plate);
-                        if (matched?.assigned_driver_name || matched?.driver_name) {
-                          setDriverName(matched.assigned_driver_name || matched.driver_name || "");
-                        }
-                        if (matched?.assigned_driver_phone || matched?.driver_phone) {
-                          setDriverPhone(
-                            matched.assigned_driver_phone || matched.driver_phone || "",
-                          );
-                        }
-                      }}
+                      onChange={(e) => setVehicleNo(e.target.value)}
                       className="text-xs"
                       required
                     >
@@ -12849,31 +12847,43 @@ export function ModuleWorkspace({
 
                 <div className="grid grid-cols-2 gap-3">
                   <label className="drawer-field">
-                    Driver Name <span className="text-destructive">*</span>
-                    <input
+                    Logistics / Driver login <span className="text-destructive">*</span>
+                    <select
                       required
-                      list="driver-logins"
                       value={driverName}
                       onChange={(e) => {
                         const value = e.target.value;
                         setDriverName(value);
                         const match = driverChoices.find((driver) => driver.name === value);
-                        if (match?.phone) setDriverPhone(match.phone);
+                        setDriverPhone(match?.phone || "");
                       }}
-                      placeholder="e.g. Mahesh Patel"
-                    />
-                    <datalist id="driver-logins">
-                      {driverChoices.map((driver) => (
-                        <option key={driver.name} value={driver.name} />
-                      ))}
-                    </datalist>
+                    >
+                      <option value="">-- Select driver --</option>
+                      {driverChoices.length === 0 ? (
+                        <option value="" disabled>
+                          No Active Logistics / Driver logins — create one in Team logins
+                        </option>
+                      ) : (
+                        driverChoices.map((driver) => (
+                          <option key={driver.name} value={driver.name}>
+                            {driver.name}
+                            {driver.phone ? ` · ${driver.phone}` : ""}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                    <span className="text-[11px] text-muted-foreground">
+                      Choose an Active Logistics / Driver account (e.g. HARSHITH). That trip shows
+                      on their Overview and Logistics desk.
+                    </span>
                   </label>
                   <label className="drawer-field">
                     Driver Phone Number
                     <input
                       value={driverPhone}
                       onChange={(e) => setDriverPhone(e.target.value)}
-                      placeholder="e.g. +91 98450 33445"
+                      placeholder="Filled from the driver login"
+                      readOnly={Boolean(driverChoices.find((d) => d.name === driverName))}
                     />
                   </label>
                 </div>

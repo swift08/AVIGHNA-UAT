@@ -1421,7 +1421,15 @@ export async function dispatchDelivery(payload: {
 
   if (error) throw error;
 
-  await supabase.from("orders").update({ status: "Out for delivery" }).eq("id", payload.orderId);
+  await supabase
+    .from("orders")
+    .update({
+      status: "Out for delivery",
+      assigned_vehicle: payload.vehicleNumber,
+      assigned_driver: payload.driverName,
+      assigned_driver_phone: payload.driverPhone || null,
+    })
+    .eq("id", payload.orderId);
 
   await logAudit({
     userName: payload.dispatcherName,
