@@ -13807,10 +13807,37 @@ export function ModuleWorkspace({
                 <option value="verbal">Verbal order</option>
               </select>
             </label>
+            {poSource === "customer_po" && (
+              <label className="drawer-field">
+                Upload Customer PO (PDF or photo) <span className="text-destructive">*</span>
+                <input
+                  type="file"
+                  accept="application/pdf,image/*"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] || null;
+                    setPoPdfFile(file);
+                    if (file) setPoExtractOpen(true);
+                    e.target.value = "";
+                  }}
+                />
+                {poPdfFile ? (
+                  <span className="mt-1 block text-[11px] text-muted-foreground">
+                    Attached: {poPdfFile.name} — customer, PO number, date, product, qty and rate
+                    are filled from this document. Review the popup, then confirm.
+                  </span>
+                ) : (
+                  <span className="mt-1 block text-[11px] text-muted-foreground">
+                    Upload first. Fields below are filled automatically from the document.
+                  </span>
+                )}
+              </label>
+            )}
             <label className="drawer-field">
               Customer <span className="text-destructive">*</span>
               <select value={poCustomerId} onChange={(e) => setPoCustomerId(e.target.value)} required>
-                <option value="">Select customer…</option>
+                <option value="">
+                  {poSource === "customer_po" ? "Filled from PO…" : "Select customer…"}
+                </option>
                 {dbCustomers.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name}
@@ -13822,36 +13849,25 @@ export function ModuleWorkspace({
               <>
                 <label className="drawer-field">
                   Customer PO number <span className="text-destructive">*</span>
-                  <input value={poNumber} onChange={(e) => setPoNumber(e.target.value)} required />
+                  <input
+                    value={poNumber}
+                    onChange={(e) => setPoNumber(e.target.value)}
+                    placeholder="Filled from PO…"
+                    required
+                  />
                 </label>
                 <label className="drawer-field">
                   Customer PO date
                   <input type="date" value={poDate} onChange={(e) => setPoDate(e.target.value)} />
-                </label>
-                <label className="drawer-field">
-                  Customer PO PDF <span className="text-destructive">*</span>
-                  <input
-                    type="file"
-                    accept="application/pdf,image/*"
-                    onChange={(e) => {
-                      const file = e.target.files?.[0] || null;
-                      setPoPdfFile(file);
-                      if (file) setPoExtractOpen(true);
-                      e.target.value = "";
-                    }}
-                  />
-                  {poPdfFile && (
-                    <span className="mt-1 block text-[11px] text-muted-foreground">
-                      Attached: {poPdfFile.name}
-                    </span>
-                  )}
                 </label>
               </>
             )}
             <label className="drawer-field">
               Product <span className="text-destructive">*</span>
               <select value={custProductId} onChange={(e) => setCustProductId(e.target.value)} required>
-                <option value="">Select product…</option>
+                <option value="">
+                  {poSource === "customer_po" ? "Filled from PO…" : "Select product…"}
+                </option>
                 {dbProducts.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name} · {Number(p.on_hand)} {p.unit} in stock

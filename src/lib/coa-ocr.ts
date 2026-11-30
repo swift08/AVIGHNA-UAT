@@ -231,19 +231,25 @@ export function extractPurchaseInvoiceRefs(text: string): {
   };
 }
 
-/** Canonical product label for common Tally / Ambuja PO item names. */
+/** Own trading entities — never treat these as the customer on an inbound PO. */
+const OWN_VENDOR_NAME_RE =
+  /\b(?:ganesh\s*inc\.?|asian\s*apex(?:\s*&\s*company)?|asian\s*apex\s*and\s*company)\b/i;
+
+/** Catalog-facing product names from diverse customer PO line items. */
 function normalizeCustomerPoProductName(raw: string | null | undefined): string | null {
   if (!raw) return null;
   let name = raw
     .replace(/\s+/g, " ")
-    .replace(/\bHSN\b.*$/i, "")
+    .replace(/\bHSN(?:\s*Code)?\s*[:.\-]?\s*\d+.*$/i, "")
+    .replace(/\bCAS\s*No\.?.*$/i, "")
     .replace(/\b\d{6,8}\b.*$/, "")
+    .replace(/\(.*?\)/g, " ")
     .trim();
-  if (!name) return null;
-  if (/malto\s*dextrin|maltodextrin|sunmalt|malto/i.test(name)) {
+  if (!name || name.length < 3) return null;
+  if (/malto\s*dextrin|maltodextrin|sunmalt|malto\s*dextrine/i.test(name)) {
     return "Sunmalt (Maltodextrin)";
   }
-  if (/dextrose\s*mono/i.test(name)) {
+  if (/dextrose\s*mono|glucose\s*monohydrate|dmh/i.test(name)) {
     return "Dextrose Monohydrate";
   }
   if (/dextrose/i.test(name)) {
@@ -251,7 +257,29 @@ function normalizeCustomerPoProductName(raw: string | null | undefined): string 
       ? "Dextrose Anhydrous – IP Grade"
       : "Dextrose Anhydrous";
   }
-  return name;
+  if (/liquid\s*glucose/i.test(name)) return "Liquid Glucose";
+  if (/sorbitol/i.test(name)) return /ip/i.test(name) ? "Sorbitol-IP" : "Sorbitol";
+  if (/maize\s*starch|corn\s*starch/i.test(name)) return "Maize Starch";
+  return name.replace(/\s+/g, " ").trim();
+}
+
+function isOwnVendorName(name: string | null | undefined) {
+  return Boolean(name && OWN_VENDOR_NAME_RE.test(name));
+}
+
+/** Normalize PO dates that use dots: 24.09.2026 / 14/11/2026 / 20-11-26 */
+function normalizePoDateLoose(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const text = raw.trim().replace(/\s+/g, " ");
+  const dmyDot = text.match(/^(\d{1,2})[./\-](\d{1,2})[./\-](\d{2,4})$/);
+  if (dmyDot) {
+    const day = dmyDot[1]!.padStart(2, "0");
+    const month = dmyDot[2]!.padStart(2, "0");
+    let year = dmyDot[3]!;
+    if (year.length === 2) year = `20${year}`;
+    return `${year}-${month}-${day}`;
+  }
+  return normalizeDateValue(text);
 }
 
 /** Soften phone-photo OCR for Tally POs before field regexes. */
@@ -386,8 +414,8 @@ function extractPoAmountFromText(text: string): number {
 }
 
 /**
- * Customer / Tally PO header fields from OCR / PDF text.
- * Hardened for phone photos of Tally Purchase Orders (noisy OCR).
+ * Inbound customer Purchase Order fields (buyer PO sent to Ganesh / Asian Apex).
+ * Tuned across Southern Bakeries, Zenfold, Prova, Sriveda, Janatha, Navkar, Pagariya, etc.
  */
 export function extractCustomerPoFields(text: string): {
   poNumber: CoaField;
@@ -417,228 +445,307 @@ export function extractCustomerPoFields(text: string): {
         }
       : emptyField();
   };
+  const cleanParty = (raw: string) =>
+    raw
+      .replace(/\s+/g, " ")
+      .replace(/\b(?:GSTIN|GST|PAN|CIN|Ph|Phone|Tel|E-?mail|Address|Unit-\d+)\b.*$/i, "")
+      .replace(/\([^)]*\)\s*$/g, "")
+      .replace(/\s*\([^)]*$/g, "") // truncated "(Unit-01"
+      .replace(/[|:(]+$/g, "")
+      .trim();
 
-  // GI/PO/55/26-27 — tolerate OCR dropping slashes (GIIPO/55/26-27)
-  let poNumber = pick(
-    /\b((?:[A-Z]{1,4})\/PO\/\d{1,6}\/\d{2}\s*-\s*\d{2})\b/i,
-    0.95,
-  );
+  const isPlausiblePoNumber = (raw: string) => {
+    const v = raw.trim().replace(/\s+/g, "");
+    if (v.length < 4 || v.length > 40) return false;
+    if (!/\d/.test(v)) return false;
+    if (/^(date|purchase|order|shipping|s\.?no|vendor|total|amount|gst|page|bill|ship)$/i.test(v)) {
+      return false;
+    }
+    if (/^\d{1,2}[./\-]\d{1,2}[./\-]\d{2,4}$/.test(v)) return false;
+    if (/^\d{2}[A-Z]{5}\d{4}[A-Z]/i.test(v)) return false; // GSTIN
+    // Reject qty/amount lookalikes (e.g. 900.000 next to "PO No")
+    if (/^\d{1,7}\.\d{2,3}$/.test(v)) return false;
+    if (/^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(v)) return false;
+    return true;
+  };
+
+  // ——— PO number (many ERP formats) ———
+  let poNumber = emptyField();
+  const poNumberPatterns: Array<[RegExp, number]> = [
+    [/\b((?:[A-Z]{1,4})\/PO\/\d{1,6}\/\d{2}\s*-\s*\d{2})\b/i, 0.95],
+    [/\b(POBLR\/\d{2}\/[A-Z0-9]+)\b/i, 0.95],
+    [/\b(PO-\d{2}-\d{2}\/\d+)\b/i, 0.95],
+    [/\b(JFMGPO\d+(?:\/\d+)?)\b/i, 0.95],
+    [/\b(MFPIPL[A-Z0-9\-]+)\b/i, 0.93],
+    [/\b(PO\d{6,12})\b/i, 0.92],
+    // Label THEN value (prefer over value-before-label — avoids "6,900.000 PO No")
+    [/PO\s*No\.?\s*[:.\-]?\s*([A-Za-z0-9][A-Za-z0-9/.\-]{3,40})/i, 0.95],
+    [/P\.?\s*O\.?\s*NO\.?\s*[:.\-]?\s*([A-Za-z0-9][A-Za-z0-9/.\-]{3,40})/i, 0.95],
+    [/Purchase\s*Order\s*#\s*[:.\-]?\s*([A-Za-z0-9][A-Za-z0-9/.\-]{3,40})/i, 0.95],
+    [/Purchase\s*Order\s*No\.?\s*[:.\-]*\s*\n+\s*([A-Za-z0-9][A-Za-z0-9/.\-]{3,40})/i, 0.94],
+    [/Order\s*Number\s*[:.\-]?\s*([A-Za-z0-9][A-Za-z0-9/.\-]{3,40})/i, 0.93],
+    [/Order\s*No\.?\s*[:.\-]?\s*([A-Za-z0-9][A-Za-z0-9/.\-]{3,40})/i, 0.9],
+    // Value BEFORE label (Navkar / SBPL / Dairy Classic tables)
+    [/(\d{8,12})\s*PO\s*No\.?\s*:/i, 0.94],
+    [/(\d{8,12})\s*Order\s*Number\s*:/i, 0.94],
+    [/(\d{8,12})\s*Order\s*No\.?\s*:/i, 0.93],
+  ];
+  for (const [re, conf] of poNumberPatterns) {
+    const m = corpus.match(re);
+    if (!m?.[1] || !isPlausiblePoNumber(m[1])) continue;
+    poNumber = { value: m[1].trim().replace(/\s+/g, ""), confidence: conf };
+    break;
+  }
+  // Stacked: label then value on following lines (skip words until a digit-bearing token)
+  if (!poNumber.value || poNumber.confidence < 0.9) {
+    const stacked = corpus.match(
+      /(?:Purchase\s*Order\s*No\.?|Order\s*No\.?|PO\s*No\.?|Order\s*Number)\s*[:.\-]*\s*((?:\n|.){0,120}?)(?=\n(?:Purchase\s*Order\s*Date|Date|Vendor|To\b|Party)|$)/i,
+    );
+    if (stacked?.[1]) {
+      const token = stacked[1].match(/\b([A-Za-z0-9][A-Za-z0-9/.\-]{3,40})\b/g) || [];
+      const hit = token.find(isPlausiblePoNumber);
+      if (hit) poNumber = { value: hit.replace(/\s+/g, ""), confidence: 0.93 };
+    }
+  }
+  // Dairy Classic / similar: 10-digit order no appears above "Order No." labels
   if (!poNumber.value) {
-    const glued = corpus.match(/\b([A-Z]{1,4})\/?PO\/?(\d{1,6})\/(\d{2})\s*-\s*(\d{2})\b/i);
-    if (glued) {
-      poNumber = {
-        value: `${glued[1]!.toUpperCase()}/PO/${glued[2]}/${glued[3]}-${glued[4]}`,
-        confidence: 0.92,
-      };
+    const beforeLabels = corpus.match(
+      /(\d{8,12})\s*(?:\n\s*:?\s*){1,12}[\s\S]{0,100}?\bOrder\s*No\.?\b/i,
+    );
+    if (beforeLabels?.[1] && isPlausiblePoNumber(beforeLabels[1])) {
+      poNumber = { value: beforeLabels[1], confidence: 0.9 };
     }
   }
   if (!poNumber.value) {
-    poNumber = pick(
-      /(?:reference\s*no\.?\s*(?:&|and)?\s*date|ref\.?\s*no\.?)\s*[:.\-]?\s*([A-Za-z0-9][A-Za-z0-9/.\-]{2,40})/i,
-      0.9,
-    );
-  }
-  if (!poNumber.value) {
-    // Voucher No. — digits only (reject OCR junk like "Sa")
-    const voucher = corpus.match(/voucher\s*no\.?\s*[:.\-]?\s*(\d{1,6})\b/i);
-    if (voucher?.[1]) {
-      poNumber = { value: voucher[1], confidence: 0.75 };
+    const nearOrder = corpus.match(/Order\s*No\.?[\s\S]{0,60}?(\d{8,12})/i);
+    if (nearOrder?.[1] && isPlausiblePoNumber(nearOrder[1])) {
+      poNumber = { value: nearOrder[1], confidence: 0.88 };
     }
   }
+  // Sriveda-style: "Purchase Order No" then blank lines then 10-digit
   if (!poNumber.value) {
-    poNumber = pick(
-      /(?:purchase\s*order\s*(?:no\.?|number|#)|p\.?\s*o\.?\s*(?:no\.?|number|#)|customer\s*po\s*(?:no\.?|number|#)|po\s*(?:no\.?|number|#))\s*[:.\-]?\s*([A-Za-z0-9][A-Za-z0-9/.\-]{2,40})/i,
-      0.85,
+    const afterPoLabel = corpus.match(
+      /Purchase\s*Order\s*No\.?[\s\S]{0,80}?(\d{8,12})/i,
     );
-  }
-  // Reject 1–2 letter OCR junk
-  if (poNumber.value && /^[A-Za-z]{1,2}$/.test(poNumber.value)) {
-    poNumber = emptyField();
+    if (afterPoLabel?.[1] && isPlausiblePoNumber(afterPoLabel[1])) {
+      poNumber = { value: afterPoLabel[1], confidence: 0.92 };
+    }
   }
 
-  // Date: prefer labeled, else any DD-Mon-YY on a PO
+  // ——— PO date ———
   let poDate = pick(
-    /(?:\bdated\b|purchase\s*order\s*date|p\.?\s*o\.?\s*date|po\s*date|order\s*date|due\s*on)\s*[:.\-]?\s*(\d{1,2}[-./\s][A-Za-z]{3}[-./\s]\d{2,4}|\d{1,2}[-./]\d{1,2}[-./]\d{2,4}|\d{4}-\d{2}-\d{2})/i,
-    0.9,
+    /(?:Purchase\s*Order\s*Date|Order\s*Date|P\.?\s*O\.?\s*Date|PO\s*Date|Dated|Date)\s*[:.\-]?\s*(\d{1,2}[./\-]\d{1,2}[./\-]\d{2,4}|\d{1,2}[-./\s][A-Za-z]{3}[-./\s]\d{2,4})/i,
+    0.92,
   );
+  if (!poDate.value) {
+    poDate = pick(
+      /\b(\d{1,2}[./\-]\d{1,2}[./\-]\d{2,4})\b/,
+      0.7,
+    );
+  }
   if (!poDate.value) {
     poDate = pick(
       /\b(\d{1,2}[-./\s](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[-./\s]\d{2,4})\b/i,
       0.85,
     );
   }
-  const poDateIso = normalizeDateValue(poDate.value);
+  const poDateIso = normalizePoDateLoose(poDate.value);
   if (poDateIso) poDate = { value: poDateIso, confidence: Math.max(poDate.confidence, 0.9) };
 
-  const looksLikeTableHeader = (value: string | null | undefined) =>
-    !value
-      ? true
-      : /\b(hsn|sac|quantity|qty|rate|amount|due\s*on|per|sl\.?\s*no)\b/i.test(value);
+  // ——— Customer = buyer (never own vendor) ———
+  let customerName = emptyField();
+  const buyerPatterns: RegExp[] = [
+    /Billing\s*Address\s*\(?\s*Buyer\s*\)?\s*\n+([A-Za-z0-9][^\n]{3,80})/i,
+    /Bill\s*To\s*[:.\-]?\s*\n*([A-Za-z0-9][^\n]{3,80})/i,
+    /(?:^|\n)((?:SOUTHERN\s+BAKERIES(?:\s+PVT\.?\s*LTD\.?)?|ZENFOLD\s+SUSTAINABLE[^\n]{0,40}|PROVA\s+FLAVOURS[^\n]{0,40}|SRIVEDA\s+SATTVA[^\n]{0,40}|JANATHA\s+FISH\s+MEAL\s+AND\s+OIL\s+PRODUCTS|VIJAYKANT\s+DAIRY[^\n]{0,40}|MEGHRAJ\s+FOOD[^\n]{0,60}|PAGARIYA\s+FOOD[^\n]{0,40}|DAIRY\s+CLASSIC[^\n]{0,50}|P\s*D\s*NAVKAR[^\n]{0,50}|ATHARVA\s+ASSOCIATES)[^\n]{0,40})/i,
+    /(?:Buyer'?s?\s*Name|Buyer's\s*Name)\s*[:.\-]?\s*([A-Za-z0-9][^\n]{3,80})/i,
+  ];
+  for (const re of buyerPatterns) {
+    const m = corpus.match(re);
+    if (!m?.[1]) continue;
+    const v = cleanParty(m[1]);
+    if (!v || isOwnVendorName(v) || /^\d/.test(v)) continue;
+    if (/^(bill\s*to|ship\s*to|vendor|buyer|customer|deliver\s*to)$/i.test(v)) continue;
+    customerName = { value: v, confidence: 0.9 };
+    break;
+  }
+  // Janatha / letterhead: company name above PURCHASE ORDER
+  if (!customerName.value) {
+    const janatha = corpus.match(
+      /\b(JANATHA\s+FISH\s+MEAL\s+AND\s+OIL\s+PRODUCTS)\b/i,
+    );
+    if (janatha?.[1]) customerName = { value: janatha[1].trim(), confidence: 0.92 };
+  }
+  // Header company before "PURCHASE ORDER" / before Vendor block
+  if (!customerName.value) {
+    const headerCo = corpus.match(
+      /^[\s\S]{0,400}?((?:[A-Z][A-Za-z0-9.&'\-]+\s+){1,6}(?:PVT\.?\s*LTD\.?|PRIVATE\s+LIMITED|LTD\.?|LLP|INC\.?|PRODUCTS|COMPANY))\s*(?:\n|GST|CIN|PURCHASE)/i,
+    );
+    if (headerCo?.[1] && !isOwnVendorName(headerCo[1])) {
+      customerName = { value: cleanParty(headerCo[1]), confidence: 0.8 };
+    }
+  }
+  if (customerName.value && isOwnVendorName(customerName.value)) {
+    customerName = emptyField();
+  }
 
-  // Prefer Tally invoice/PO line parsing (avoids treating 4,70,000.00 as qty).
+  // ——— Product / qty / rate from line items ———
+  const productToken =
+    /(malto\s*dextrin(?:e)?(?:\s*powder)?|sunmalt|dextrose\s*mono(?:hydrate|hydred)?|dextrose\s*anhydrous|liquid\s*glucose|sorbitol(?:-IP)?|maize\s*starch(?:\s*\(?maize\s*flour\)?)?)/i;
+
+  let productName = emptyField();
+  let quantity = emptyField();
+  let rate = emptyField();
+
+  // Product hit first
+  {
+    const hit = corpus.match(productToken);
+    if (hit?.[1] || hit?.[0]) {
+      const n = normalizeCustomerPoProductName(hit[1] || hit[0]);
+      if (n) productName = { value: n, confidence: 0.92 };
+    }
+  }
+
+  // Navkar: MALTO DEXTRINE  17023020  15,000  25-11-2026  KG  62.75
+  {
+    const navkar = corpus.match(
+      /MALTO\s*DEXTRINE?[^\n]{0,40}?([0-9]{1,3}(?:,[0-9]{3})+)\s+\d{1,2}-\d{1,2}-\d{2,4}\s+KG\s+([0-9]+(?:\.\d{1,2})?)/i,
+    );
+    if (navkar) {
+      if (!productName.value) {
+        productName = { value: "Sunmalt (Maltodextrin)", confidence: 0.95 };
+      }
+      quantity = { value: String(parseQuantityNumber(navkar[1])), confidence: 0.95 };
+      rate = { value: String(Number(navkar[2])), confidence: 0.95 };
+    }
+  }
+
+  // Janatha: 5000.0 … KGS … Malto Dextrine … 57.00
+  if ((!quantity.value || !rate.value) && /Malto\s*Dextrine/i.test(corpus)) {
+    const jq = corpus.match(
+      /([0-9]{3,6}(?:\.\d+)?)\s*\n?\s*\d+\s*KGS?[\s\S]{0,120}Malto\s*Dextrine/i,
+    );
+    const jr = corpus.match(
+      /Malto\s*Dextrine\s*Powder[\s\S]{0,100}?([0-9]{2,3}\.\d{2})\s+\d{1,2}\/\d{2}\/\d{4}/i,
+    );
+    if (jq?.[1] && !quantity.value) {
+      quantity = { value: String(parseQuantityNumber(jq[1])), confidence: 0.9 };
+    }
+    if (jr?.[1] && !rate.value) {
+      rate = { value: String(Number(jr[1])), confidence: 0.9 };
+    }
+  }
+
+  // Generic: product … qty KG/KGS rate
+  if (!quantity.value || !rate.value) {
+    const generic = corpus.match(
+      new RegExp(
+        `${productToken.source}[^\\n]{0,100}?([0-9]{1,3}(?:,[0-9]{3})*(?:\\.\\d+)?|[0-9]{3,7}(?:\\.\\d+)?)\\s*(?:KG|KGS|Kilogram|Kg)\\s+([0-9]+(?:\\.\\d{1,2})?)`,
+        "i",
+      ),
+    );
+    if (generic) {
+      const qn = parseQuantityNumber(generic[2]);
+      const rn = Number(generic[3]);
+      if (!quantity.value && qn >= 10 && qn <= 500000) {
+        quantity = { value: String(qn), confidence: 0.9 };
+      }
+      if (!rate.value && rn > 1 && rn < 50000) {
+        rate = { value: String(rn), confidence: 0.9 };
+      }
+    }
+  }
+
+  // Zenfold-style multiline qty/rate
+  if (!quantity.value || !rate.value) {
+    const zen = corpus.match(
+      new RegExp(
+        `${productToken.source}[\\s\\S]{0,220}?([0-9]{1,3}(?:,[0-9]{3})*(?:\\.\\d+)?)\\s*(?:Kg|KG|KGS)\\s*([0-9]+(?:\\.\\d{1,2})?)`,
+        "i",
+      ),
+    );
+    if (zen) {
+      const qn = parseQuantityNumber(zen[2]);
+      const rn = Number(zen[3]);
+      if (!quantity.value && qn >= 10 && qn <= 500000) {
+        quantity = { value: String(qn), confidence: 0.88 };
+      }
+      if (!rate.value && rn > 1 && rn < 50000) {
+        rate = { value: String(rn), confidence: 0.88 };
+      }
+    }
+  }
+
+  if (!quantity.value) {
+    const near = corpus.match(
+      new RegExp(
+        `${productToken.source}[\\s\\S]{0,120}?([0-9]{1,3}(?:,[0-9]{3})*(?:\\.\\d+)?|[0-9]{3,7}(?:\\.\\d+)?)\\s*(?:KG|KGS|Kilogram|Kg)\\b`,
+        "i",
+      ),
+    );
+    if (near) {
+      const nums = [
+        ...near[0].matchAll(/([0-9]{1,3}(?:,[0-9]{3})*(?:\.\d+)?|[0-9]{3,7}(?:\.\d+)?)/g),
+      ];
+      const last = nums[nums.length - 1]?.[1];
+      const qn = parseQuantityNumber(last);
+      if (qn >= 10 && qn <= 500000) quantity = { value: String(qn), confidence: 0.85 };
+    }
+  }
+
+  if (!quantity.value) {
+    const kgRows = [
+      ...corpus.matchAll(
+        /([0-9]{1,3}(?:,[0-9]{3})+(?:\.\d+)?|[0-9]{4,7}(?:\.\d+)?)\s*(?:KG|KGS|Kilogram|Kg)\b/gi,
+      ),
+    ];
+    let best = 0;
+    for (const m of kgRows) {
+      const qn = parseQuantityNumber(m[1]);
+      if (qn >= 50 && qn <= 500000 && qn !== 2026 && qn > best) best = qn;
+    }
+    if (best > 0) quantity = { value: String(best), confidence: 0.75 };
+  }
+
+  if (!rate.value) {
+    const unitPrice = corpus.match(
+      /(?:Unit\s*Price|Rate\s*Per\s*Unit|@\s*RS?|@RS)\s*[:.\-]?\s*([0-9]+(?:\.\d{1,2})?)/i,
+    );
+    if (unitPrice?.[1]) {
+      const rn = Number(unitPrice[1]);
+      if (rn > 0 && rn < 50000) rate = { value: String(rn), confidence: 0.9 };
+    }
+  }
+  if (!rate.value) {
+    const rateRow = corpus.match(
+      /(?:KG|KGS|Kg)\s+([0-9]+(?:\.\d{1,2})?)\s+(?:[0-9]{1,3}(?:,[0-9]{2,3})+)/i,
+    );
+    if (rateRow?.[1]) {
+      const rn = Number(rateRow[1]);
+      if (rn > 1 && rn < 50000) rate = { value: String(rn), confidence: 0.85 };
+    }
+  }
+
+  // Fall back to Tally invoice parser for remaining gaps
   const tallyLine = extractTallyInvoiceLineFields(corpus);
-  let productName = tallyLine.productName.value
-    ? tallyLine.productName
-    : pick(
-        /\b(malto\s*dextrin(?:\s*powder)?|sunmalt(?:\s*\(?\s*maltodextrin\s*\)?)?|dextrose\s*monohydrate|dextrose\s*anhydrous(?:\s*[–-]?\s*ip\s*grade)?)\b/i,
-        0.92,
-      );
-  if (!productName.value) {
-    productName = pick(
-      /(?:description\s*of\s*goods|particulars|item\s*description|product\s*name|item\s*name|material\s*name)\s*[:.\-]?\s*([^\n\r]{3,80})/i,
-      0.85,
-    );
-    if (looksLikeTableHeader(productName.value)) productName = emptyField();
-  }
-  if (!productName.value) {
-    const afterDesc = corpus.match(
-      /description\s*of\s*goods[^\n]*\n+\s*([A-Za-z][^\n\r]{2,80})/i,
-    );
-    if (afterDesc?.[1] && !looksLikeTableHeader(afterDesc[1])) {
-      productName = {
-        value: afterDesc[1].trim().replace(/\s+/g, " "),
-        confidence: 0.85,
-      };
-    }
-  }
-  if (!productName.value) {
-    const heur = heuristicExtractFromText(corpus);
-    if (heur.productName.value && !looksLikeTableHeader(heur.productName.value)) {
-      productName = heur.productName;
-    }
-  }
-  const canonicalProduct = normalizeCustomerPoProductName(productName.value);
-  if (canonicalProduct) {
-    productName = {
-      value: canonicalProduct,
-      confidence: Math.max(productName.confidence, 0.85),
-    };
-  }
+  if (!productName.value && tallyLine.productName.value) productName = tallyLine.productName;
+  if (!quantity.value && tallyLine.quantity.value) quantity = tallyLine.quantity;
+  if (!rate.value && tallyLine.rate.value) rate = tallyLine.rate;
 
-  const amountNum = extractPoAmountFromText(corpus);
-
-  // Noisy line: 2500000 Kg  5700  Kg  14,25,000.00
-  const noisyLine = corpus.match(
-    /([0-9]{4,9})\s*(?:kg|KG|KQ|MT)\s+([0-9]{2,6}(?:\.\d{1,2})?)\s*(?:kg|KG|MT|nos?)?\s*(?:₹|rs\.?)?\s*([0-9]{1,3}[,:.][0-9]{2,3}[,.][0-9]{3}(?:\.\d{1,2})?|[0-9]{5,9}(?:\.\d{1,2})?)/i,
-  );
-  const cleanLine = corpus.match(
-    /([0-9]{1,3}(?:,[0-9]{2,3})+(?:\.\d+)?|[0-9]+(?:\.\d+)?)\s*(kg|KG|MT)\s+([0-9]+(?:\.\d{1,2})?)\s*(?:kg|KG|MT|nos?)?\s+(?:₹|rs\.?)?\s*([0-9]{1,3}(?:,[0-9]{2,3})+(?:\.\d{1,2})?|[0-9]+(?:\.\d{1,2})?)/i,
-  );
-
-  let quantity = tallyLine.quantity.value ? tallyLine.quantity : emptyField();
-  let rate = tallyLine.rate.value ? tallyLine.rate : emptyField();
-
-  if (!quantity.value && noisyLine) {
-    const qRaw = Number(noisyLine[1]);
-    const rRaw = Number(String(noisyLine[2]).replace(/,/g, ""));
-    const aRaw = parseIndianMoney(noisyLine[3]) || amountNum;
-    const rNorm = normalizeOcrRate(rRaw, aRaw, 0);
-    const qNorm = normalizeOcrQuantity(qRaw, aRaw, rNorm);
-    if (qNorm > 0) quantity = { value: String(qNorm), confidence: 0.88 };
-    if (rNorm > 0) rate = { value: String(rNorm), confidence: 0.88 };
-  }
-
-  if (!quantity.value && cleanLine?.[1]) {
-    const qNorm = normalizeOcrQuantity(parseQuantityNumber(cleanLine[1]), amountNum, 0);
-    if (qNorm > 0) quantity = { value: String(qNorm), confidence: 0.9 };
-  }
-  if (!rate.value && cleanLine?.[3]) {
-    const rNorm = normalizeOcrRate(
-      parseQuantityNumber(cleanLine[3]),
-      amountNum,
-      parseQuantityNumber(quantity.value),
-    );
-    if (rNorm > 0) rate = { value: String(rNorm), confidence: 0.9 };
-  }
-
-  if (!quantity.value) {
-    const kgHit = corpus.match(/([0-9]{4,9})\s*(?:kg|KG|KQ)\b/i);
-    if (kgHit?.[1]) {
-      const qNorm = normalizeOcrQuantity(Number(kgHit[1]), amountNum, parseQuantityNumber(rate.value));
-      if (qNorm > 0) quantity = { value: String(qNorm), confidence: 0.8 };
-    }
-  }
-  if (!quantity.value) {
-    quantity = pick(
-      /(?:\btotal\b[^\n]{0,60})?(?:\bqty\.?|\bquantity)\s*[:.\-]?\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.\d+)?|[0-9]+(?:\.\d+)?)\s*(MT|kg|KG|nos?|bags?|pcs?|quintal|qtl)?/i,
-      0.85,
-    );
-    if (quantity.value) {
-      const qn = normalizeOcrQuantity(parseQuantityNumber(quantity.value), amountNum, 0);
-      if (qn > 0) quantity = { value: String(qn), confidence: Math.max(quantity.confidence, 0.85) };
-    }
-  }
-
-  if (!rate.value) {
-    const rateNearKg = corpus.match(
-      /(?:kg|KG|KQ)\s+([0-9]{2,6}(?:\.\d{1,2})?)\s*(?:kg|KG|MT|\|)/i,
-    );
-    if (rateNearKg?.[1]) {
-      const rNorm = normalizeOcrRate(
-        Number(rateNearKg[1]),
-        amountNum,
-        parseQuantityNumber(quantity.value),
-      );
-      if (rNorm > 0) rate = { value: String(rNorm), confidence: 0.8 };
-    }
-  }
-  if (!rate.value) {
-    rate = pick(
-      /(?:\brate\b|\bunit\s*rate\b|\bunit\s*price\b)\s*(?:\/|per)?\s*(?:kg|mt|nos?|unit)?\s*[:.\-]?\s*(?:₹|rs\.?|inr)?\s*([0-9][0-9,]*(?:\.\d{1,2})?)/i,
-      0.85,
-    );
-    if (rate.value) {
-      const rNorm = normalizeOcrRate(
-        parseQuantityNumber(rate.value),
-        amountNum,
-        parseQuantityNumber(quantity.value),
-      );
-      if (rNorm > 0) rate = { value: String(rNorm), confidence: Math.max(rate.confidence, 0.8) };
-    }
-  }
-
-  // Cross-check / fill from amount
+  const amountNum =
+    extractPoAmountFromText(corpus) || parseQuantityNumber(tallyLine.invoiceAmount.value);
   let qtyNum = parseQuantityNumber(quantity.value);
   let rateNum = parseQuantityNumber(rate.value);
-  if (amountNum > 0) {
-    if (qtyNum > 0 && (!(rateNum > 0) || Math.abs(qtyNum * rateNum - amountNum) / amountNum > 0.08)) {
-      const derivedRate = Math.round((amountNum / qtyNum) * 100) / 100;
-      if (derivedRate > 0 && derivedRate < 100000) {
-        rate = { value: String(derivedRate), confidence: Math.max(rate.confidence, 0.7) };
-        rateNum = derivedRate;
-      }
-    } else if (rateNum > 0 && !(qtyNum > 0)) {
-      const derivedQty = Math.round((amountNum / rateNum) * 1000) / 1000;
-      if (derivedQty > 0) {
-        quantity = { value: String(derivedQty), confidence: 0.7 };
-        qtyNum = derivedQty;
-      }
-    }
-  }
-
-  let customerName = pick(/\b(GANESH\s*INC\.?)\b/i, 0.85);
-  if (!customerName.value) {
-    customerName = pick(
-      /(?:invoice\s*to|bill\s*to|buyer|customer|consignee|ship\s*to|party\s*name)\s*[:.\-]?\s*([A-Za-z][A-Za-z0-9.&'\- ]{2,60})/i,
-      0.8,
-    );
-    // Reject date/number-only captures from noisy OCR (e.g. "To 55 17-Nov-26")
-    if (
-      customerName.value &&
-      (/^\d/.test(customerName.value) ||
-        /\b\d{1,2}[-./\s](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)/i.test(
-          customerName.value,
-        ) ||
-        /^(to|for)\b/i.test(customerName.value))
-    ) {
-      customerName = emptyField();
-    }
-  }
-  if (!customerName.value) {
-    customerName = pick(
-      /\b((?:[A-Z][A-Za-z0-9.&'\-]+\s+){0,4}(?:INC\.?|LLP|LTD\.?|LIMITED|PVT\.?\s*LTD\.?))\b/,
-      0.55,
-    );
+  if (amountNum > 0 && qtyNum > 0 && !(rateNum > 0)) {
+    rate = {
+      value: String(Math.round((amountNum / qtyNum) * 100) / 100),
+      confidence: 0.65,
+    };
+  } else if (amountNum > 0 && rateNum > 0 && !(qtyNum > 0)) {
+    quantity = {
+      value: String(Math.round((amountNum / rateNum) * 1000) / 1000),
+      confidence: 0.65,
+    };
   }
 
   return { poNumber, poDate, productName, quantity, rate, customerName };
