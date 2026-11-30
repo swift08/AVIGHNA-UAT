@@ -50,6 +50,9 @@ export type CustomerPoExtracted = {
   cin?: string;
   website?: string;
   needsCustomerCreate?: boolean;
+  /** Existing customer has blank fields that PO can fill. */
+  needsCustomerUpdate?: boolean;
+  customerUpdateFields?: string[];
 };
 
 export type CustomerPoReadResult = CustomerPoExtracted & {
@@ -182,6 +185,8 @@ export async function readCustomerPoFromFile(opts: {
     cin: "",
     website: "",
     needsCustomerCreate: false,
+    needsCustomerUpdate: false,
+    customerUpdateFields: [],
     missing: ["PO number", "date", "product", "quantity", "rate"],
     warning: null,
     catalogNote: null,
@@ -327,10 +332,39 @@ export async function readCustomerPoFromFile(opts: {
     const buyerName = (fields.customerName.value || profile.name.value || "").trim();
     const needsCustomerCreate = Boolean(buyerName && !customer);
 
+    const gstin = (profile.gstin.value || "").trim();
+    const email = (profile.email.value || "").trim();
+    const phone = (profile.phone.value || "").trim();
+    const address = (profile.address.value || "").trim();
+    const cin = (profile.cin.value || "").trim();
+    const website = (profile.website.value || "").trim();
+
+    const customerUpdateFields: string[] = [];
+    if (customer) {
+      const notes = customer.notes || "";
+      if (phone && !(customer.phone || "").trim()) customerUpdateFields.push("phone");
+      if (email && !(customer.email || "").trim()) customerUpdateFields.push("email");
+      if (
+        address &&
+        (!(customer.address || "").trim() ||
+          /address not specified/i.test(customer.address || ""))
+      ) {
+        customerUpdateFields.push("address");
+      }
+      if (gstin && !/GSTIN\s*:/i.test(notes)) customerUpdateFields.push("GSTIN");
+      if (cin && !/\bCIN\s*:/i.test(notes)) customerUpdateFields.push("CIN");
+      if (website && !/Web\s*:/i.test(notes)) customerUpdateFields.push("website");
+    }
+    const needsCustomerUpdate = customerUpdateFields.length > 0;
+
     const catalogNotes: string[] = [];
     if (needsCustomerCreate) {
       catalogNotes.push(
         `Buyer "${buyerName}" is not in your customer list — OK will create their profile from this PO.`,
+      );
+    } else if (needsCustomerUpdate) {
+      catalogNotes.push(
+        `Customer profile is missing ${customerUpdateFields.join(", ")} — OK will fill from this PO.`,
       );
     }
     if (fields.productName.value && !product) {
@@ -353,13 +387,15 @@ export async function readCustomerPoFromFile(opts: {
       customerName: buyerName || (customer?.name || "").trim(),
       unit: (fields.unit.value || "").trim(),
       lineAmount: (fields.lineAmount.value || "").trim(),
-      gstin: (profile.gstin.value || "").trim(),
-      email: (profile.email.value || "").trim(),
-      phone: (profile.phone.value || "").trim(),
-      address: (profile.address.value || "").trim(),
-      cin: (profile.cin.value || "").trim(),
-      website: (profile.website.value || "").trim(),
+      gstin,
+      email,
+      phone,
+      address,
+      cin,
+      website,
       needsCustomerCreate,
+      needsCustomerUpdate,
+      customerUpdateFields,
       missing,
       warning,
       catalogNote: catalogNotes.length > 0 ? catalogNotes.join(" ") : null,

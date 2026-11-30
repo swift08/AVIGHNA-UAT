@@ -13945,7 +13945,11 @@ export function ModuleWorkspace({
                       <div className="col-span-full border-t border-border pt-2 mt-1">
                         <p className="text-[11px] font-semibold text-foreground">
                           Customer profile from PO
-                          {poExtractDraft.needsCustomerCreate ? " (will be created on OK)" : ""}
+                          {poExtractDraft.needsCustomerCreate
+                            ? " (will be created on OK)"
+                            : poExtractDraft.needsCustomerUpdate
+                              ? " (missing fields will be filled on OK)"
+                              : ""}
                         </p>
                       </div>
                       {poExtractDraft.gstin ? (
@@ -14019,6 +14023,7 @@ export function ModuleWorkspace({
                                 ? "ganesh"
                                 : "asian";
                           const noteBits = [
+                            draft.gstin ? `GSTIN: ${draft.gstin}` : "",
                             draft.website ? `Web: ${draft.website}` : "",
                             draft.cin ? `CIN: ${draft.cin}` : "",
                             `Created from Customer PO ${draft.poNumber || ""}`.trim(),
@@ -14045,6 +14050,55 @@ export function ModuleWorkspace({
                         } finally {
                           setPoSaving(false);
                         }
+                      } else if (
+                        draft.needsCustomerUpdate &&
+                        draft.customerId &&
+                        (draft.customerUpdateFields?.length || 0) > 0
+                      ) {
+                        setPoSaving(true);
+                        try {
+                          const existing = dbCustomers.find((c) => c.id === draft.customerId);
+                          const fields = new Set(draft.customerUpdateFields || []);
+                          const noteParts = [existing?.notes || ""];
+                          if (fields.has("GSTIN") && draft.gstin) {
+                            noteParts.push(`GSTIN: ${draft.gstin}`);
+                          }
+                          if (fields.has("CIN") && draft.cin) {
+                            noteParts.push(`CIN: ${draft.cin}`);
+                          }
+                          if (fields.has("website") && draft.website) {
+                            noteParts.push(`Web: ${draft.website}`);
+                          }
+                          const nextNotes = noteParts
+                            .map((p) => p.trim())
+                            .filter(Boolean)
+                            .join(" · ");
+                          await updateCustomer({
+                            id: draft.customerId,
+                            phone: fields.has("phone") ? draft.phone || undefined : undefined,
+                            email: fields.has("email") ? draft.email || undefined : undefined,
+                            address: fields.has("address")
+                              ? draft.address || undefined
+                              : undefined,
+                            notes:
+                              fields.has("GSTIN") || fields.has("CIN") || fields.has("website")
+                                ? nextNotes
+                                : undefined,
+                            userName: currentUser?.name || "Supervisor",
+                            companyId: existing?.company_id,
+                          });
+                          toast.success(
+                            `Updated customer profile: ${(draft.customerUpdateFields || []).join(", ")}`,
+                          );
+                          reloadData();
+                        } catch (err) {
+                          toast.error("Could not update customer profile", {
+                            description:
+                              err instanceof Error ? err.message : "Continue and edit manually.",
+                          });
+                        } finally {
+                          setPoSaving(false);
+                        }
                       }
 
                       if (customerId) setPoCustomerId(customerId);
@@ -14060,11 +14114,15 @@ export function ModuleWorkspace({
                       toast.success("Details applied — complete the order form.");
                     }}
                   >
-                    {poExtractDraft.needsCustomerCreate
-                      ? poSaving
+                    {poSaving
+                      ? poExtractDraft.needsCustomerCreate
                         ? "Creating customer…"
-                        : "OK — create customer & continue"
-                      : "OK"}
+                        : "Updating customer…"
+                      : poExtractDraft.needsCustomerCreate
+                        ? "OK — create customer & continue"
+                        : poExtractDraft.needsCustomerUpdate
+                          ? "OK — update customer & continue"
+                          : "OK"}
                   </Button>
                   <Button
                     type="button"
