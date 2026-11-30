@@ -25,6 +25,7 @@ import {
   fetchOrders,
   fetchInvoices,
   dispatchDelivery,
+  markOrderDispatched,
   completeDelivery,
   fetchDeliveries,
   recordPayment,
@@ -333,18 +334,26 @@ describe("Avighna One — Comprehensive Master Flow Automation", () => {
 
       const orders = await fetchOrders(testCompanyId);
       const current = orders.find((o) => o.id === orderId);
-      expect(current?.status).toBe("Out for delivery");
+      expect(current?.status).toBe("Ready to dispatch");
 
       const deliveries = await fetchDeliveries(testCompanyId);
       const del = deliveries.find((d) => d.order_id === orderId);
       expect(del).toBeDefined();
       expect(del?.vehicle_number).toBe("KA 01 AB 1024");
-      expect(del?.status).toBe("Out for delivery");
+      expect(del?.status).toBe("Queued");
     });
 
     it("Step 12 (Delivery Proof): Completes Delivery with Proof", async () => {
       const deliveries = await fetchDeliveries(testCompanyId);
       const del = deliveries.find((d) => d.order_id === orderId)!;
+
+      await markOrderDispatched({
+        deliveryId: del.id!,
+        orderId,
+        companyId: testCompanyId,
+        vehicleNumber: del.vehicle_number,
+        driverName: "Mahesh Patel (Logistics)",
+      });
 
       await completeDelivery({
         deliveryId: del.id!,
@@ -568,13 +577,23 @@ describe("Avighna One — Comprehensive Master Flow Automation", () => {
       expect(delivery.vehicle_number).toBe("KA 01 AB 1024");
       expect(delivery.driver_name).toBe("Mahesh Patel");
       expect(delivery.invoice_id).toBe(testInvoiceId);
-      expect(delivery.status).toBe("Out for delivery");
+      expect(delivery.status).toBe("Queued");
       assignedDeliveryId = delivery.id;
 
-      // Verify order status updated to Out for delivery
+      // Order stays Ready to dispatch until driver marks Order Dispatched
       const orders = await fetchOrders(testCompany);
       const updatedOrder = orders.find((o) => o.id === testOrderId);
-      expect(updatedOrder?.status).toBe("Out for delivery");
+      expect(updatedOrder?.status).toBe("Ready to dispatch");
+
+      await markOrderDispatched({
+        deliveryId: delivery.id!,
+        orderId: testOrderId,
+        companyId: testCompany,
+        vehicleNumber: delivery.vehicle_number,
+        driverName: "Mahesh Patel",
+      });
+      const afterDispatch = (await fetchOrders(testCompany)).find((o) => o.id === testOrderId);
+      expect(afterDispatch?.status).toBe("Out for delivery");
     });
 
     it("Driver sees only assigned trips and can open/read attached commercial invoice", async () => {

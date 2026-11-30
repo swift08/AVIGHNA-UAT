@@ -1367,19 +1367,23 @@ export async function dispatchDelivery(payload: {
         v.plate_number.toUpperCase() === payload.vehicleNumber.trim().toUpperCase() ||
         v.id.toUpperCase() === payload.vehicleNumber.trim().toUpperCase(),
     );
-    if (matched && matched.status === "Dispatched / On Delivery") {
+    if (
+      matched &&
+      (matched.status === "Dispatched / On Delivery" || matched.status === "Assigned / Booked")
+    ) {
       throw new Error(
-        `Cannot dispatch: Vehicle "${matched.name} (${matched.plate_number})" is currently Dispatched / On Delivery and cannot be dispatched to another trip.`,
+        `Cannot assign: Vehicle "${matched.name} (${matched.plate_number})" is currently ${matched.status} and cannot be assigned to another trip.`,
       );
     }
     await updateVehicleStatus(
       payload.vehicleNumber,
-      "Dispatched / On Delivery",
+      "Assigned / Booked",
       payload.dispatcherName,
-      `Dispatched for Order #${payload.orderId}`,
+      `Assigned for Order #${payload.orderId} — waiting for driver to mark Order Dispatched`,
     );
   }
 
+  // Queued = assigned to driver; driver marks "Order Dispatched" before POD.
   let { data: delivery, error } = await supabase
     .from("deliveries")
     .insert({
@@ -1392,7 +1396,7 @@ export async function dispatchDelivery(payload: {
       vehicle_number: payload.vehicleNumber,
       driver_name: payload.driverName,
       driver_phone: payload.driverPhone,
-      status: "Out for delivery",
+      status: "Queued",
       remarks: remarks || undefined,
       started_at: new Date().toISOString(),
     })
@@ -1409,7 +1413,7 @@ export async function dispatchDelivery(payload: {
         vehicle_number: payload.vehicleNumber,
         driver_name: payload.driverName,
         driver_phone: payload.driverPhone,
-        status: "Out for delivery",
+        status: "Queued",
         remarks: remarks || undefined,
         started_at: new Date().toISOString(),
       })
@@ -1424,7 +1428,8 @@ export async function dispatchDelivery(payload: {
   await supabase
     .from("orders")
     .update({
-      status: "Out for delivery",
+      // Stay Ready to dispatch until the driver marks Order Dispatched.
+      status: "Ready to dispatch",
       assigned_vehicle: payload.vehicleNumber,
       assigned_driver: payload.driverName,
       assigned_driver_phone: payload.driverPhone || null,
@@ -1435,14 +1440,14 @@ export async function dispatchDelivery(payload: {
     userName: payload.dispatcherName,
     companyId: payload.companyId,
     module: "logistics",
-    action: "dispatch",
+    action: "trip_assigned",
     recordId: payload.orderId,
-    description: `${payload.dispatcherName} assigned Vehicle ${payload.vehicleNumber} & Driver ${payload.driverName} to Order #${payload.orderId} (Invoice: #${invoiceId}${remarks ? `, ${remarks}` : ""})`,
+    description: `${payload.dispatcherName} assigned Vehicle ${payload.vehicleNumber} & Driver ${payload.driverName} to Order #${payload.orderId} (queued for driver dispatch)`,
   });
 
   createNotification({
-    title: "Trip Assigned & Dispatched",
-    message: `Order #${payload.orderId} assigned to Driver ${payload.driverName} (Vehicle: ${payload.vehicleNumber}). Ready for delivery.`,
+    title: "Trip Assigned — Awaiting Dispatch",
+    message: `Order #${payload.orderId} assigned to Driver ${payload.driverName} (Vehicle: ${payload.vehicleNumber}). Driver must mark Order Dispatched, then submit POD.`,
     type: "dispatch",
     company_id: payload.companyId,
     reference_type: "delivery",
@@ -1450,6 +1455,82 @@ export async function dispatchDelivery(payload: {
   }).catch(console.warn);
 
   return delivery;
+}
+
+/** Driver confirms goods left the godown — Queued → Out for delivery. */
+export async function markOrderDispatched(payload: {
+  deliveryId: string;
+  orderId: string;
+  companyId: string;
+  vehicleNumber?: string | undefined;
+  driverName: string;
+}) {
+  await requirePermission("logistics.deliver");
+
+  const { data: delivery, error: fetchError } = await supabase
+    .from("deliveries")
+    .select("*")
+    .eq("id", payload.deliveryId)
+    .maybeSingle();
+
+  if (fetchError) throw fetchError;
+  const current = delivery as DBDelivery | null;
+  if (!current) throw new Error("Delivery trip not found.");
+  if (current.status !== "Queued") {
+    throw new Error(
+      current.status === "Out for delivery"
+        ? "This order is already marked as dispatched."
+        : `Cannot mark Order Dispatched from status "${current.status}".`,
+    );
+  }
+
+  const vehicleNumber = payload.vehicleNumber || current.vehicle_number;
+  const isManufacturerTransport =
+    vehicleNumber === "Manufacturer Arranged" ||
+    vehicleNumber.toLowerCase().includes("manufacturer");
+
+  const { error: delErr } = await supabase
+    .from("deliveries")
+    .update({
+      status: "Out for delivery",
+      started_at: new Date().toISOString(),
+    })
+    .eq("id", payload.deliveryId);
+  if (delErr) throw delErr;
+
+  await supabase
+    .from("orders")
+    .update({ status: "Out for delivery" })
+    .eq("id", payload.orderId);
+
+  if (!isManufacturerTransport && vehicleNumber) {
+    await updateVehicleStatus(
+      vehicleNumber,
+      "Dispatched / On Delivery",
+      payload.driverName,
+      `Order Dispatched for #${payload.orderId}`,
+    );
+  }
+
+  await logAudit({
+    userName: payload.driverName,
+    companyId: payload.companyId,
+    module: "logistics",
+    action: "order_dispatched",
+    recordId: payload.orderId,
+    description: `${payload.driverName} marked Order #${payload.orderId} as Dispatched (left godown)`,
+  });
+
+  createNotification({
+    title: "Order Dispatched",
+    message: `Order #${payload.orderId} is out for delivery with ${payload.driverName} (Vehicle: ${vehicleNumber}).`,
+    type: "dispatch",
+    company_id: payload.companyId,
+    reference_type: "delivery",
+    reference_id: payload.orderId,
+  }).catch(console.warn);
+
+  return { ...current, status: "Out for delivery" as const };
 }
 
 export function deliveryProofReady(

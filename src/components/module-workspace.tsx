@@ -150,6 +150,7 @@ import {
   fetchDeliveries,
   dispatchDelivery,
   completeDelivery,
+  markOrderDispatched,
   deliveryProofReady,
   deleteFieldVisit,
   deleteCustomer,
@@ -2545,6 +2546,28 @@ export function ModuleWorkspace({
       });
       setDispatchModal(false);
       setSelectedOrderForDispatch(null);
+      reloadData();
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleMarkOrderDispatched = async (delivery: DBDelivery) => {
+    if (currentUser?.role !== "logistics") {
+      toast.error("Only the assigned driver can mark Order Dispatched.");
+      return;
+    }
+    try {
+      await markOrderDispatched({
+        deliveryId: delivery.id || `DEL-${delivery.order_id}`,
+        orderId: delivery.order_id,
+        companyId: delivery.company_id,
+        vehicleNumber: delivery.vehicle_number,
+        driverName: currentUser?.name || delivery.driver_name || "Driver",
+      });
+      toast.success("Order Dispatched", {
+        description: `Order #${delivery.order_id} is now out for delivery. Submit POD when delivered.`,
+      });
       reloadData();
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -7610,7 +7633,8 @@ export function ModuleWorkspace({
                           </span>
                         </div>
                         <p className="text-[11px] text-muted-foreground mt-0.5 leading-snug">
-                          Navigate to the destination and record POD when you finish.
+                          First mark Order Dispatched when you leave the godown, then submit POD at
+                          the customer.
                         </p>
                       </div>
                     </div>
@@ -7653,10 +7677,14 @@ export function ModuleWorkspace({
                                       ? "warning"
                                       : delivery.status === "Failed"
                                         ? "danger"
-                                        : "brand"
+                                        : delivery.status === "Queued"
+                                          ? "warning"
+                                          : "brand"
                                 }`}
                               >
-                                {delivery.status}
+                                {delivery.status === "Queued"
+                                  ? "Queued — mark Order Dispatched"
+                                  : delivery.status}
                               </span>
                             </div>
 
@@ -7860,7 +7888,17 @@ export function ModuleWorkspace({
                               </div>
                             )}
 
-                            {/* POD ACTION — drivers only */}
+                            {/* Driver: Order Dispatched (leave godown) → then Submit POD */}
+                            {isDriver && delivery.status === "Queued" && (
+                              <Button
+                                size="sm"
+                                className="w-full h-9 text-xs font-bold gap-1.5 bg-primary text-primary-foreground shadow-xs"
+                                onClick={() => void handleMarkOrderDispatched(delivery)}
+                              >
+                                <Truck className="size-3.5" />
+                                Order Dispatched
+                              </Button>
+                            )}
                             {isDriver && delivery.status === "Out for delivery" && (
                               <Button
                                 size="sm"
@@ -12829,18 +12867,20 @@ export function ModuleWorkspace({
                     >
                       <option value="">-- Choose Available Vehicle --</option>
                       {dbVehicles.map((v) => {
-                        const isDispatched = v.status === "Dispatched / On Delivery";
+                        const unavailable =
+                          v.status === "Dispatched / On Delivery" ||
+                          v.status === "Assigned / Booked";
                         return (
-                          <option key={v.id} value={v.plate_number} disabled={isDispatched}>
+                          <option key={v.id} value={v.plate_number} disabled={unavailable}>
                             {v.plate_number} ({v.make_model}) — [{v.status}]
-                            {isDispatched ? " ⚠️ UNAVAILABLE (IN TRANSIT)" : ""}
+                            {unavailable ? " ⚠️ UNAVAILABLE" : ""}
                           </option>
                         );
                       })}
                     </select>
                     <p className="text-[10px] text-muted-foreground mt-0.5">
-                      Vehicles currently <strong>Dispatched / On Delivery</strong> cannot be
-                      allotted.
+                      Vehicles that are <strong>Assigned / Booked</strong> or{" "}
+                      <strong>Dispatched / On Delivery</strong> cannot be allotted.
                     </p>
                   </label>
                 </div>
@@ -12895,7 +12935,7 @@ export function ModuleWorkspace({
               <p className="mt-0.5">
                 {selectedOrderForDispatch?.transport_mode === "Manufacturer Vehicle"
                   ? "Tracked as manufacturer-arranged transport. Ready for direct warehouse collection."
-                  : `Once confirmed by Order Desk, this trip will appear in Driver ${driverName || "assigned driver"}'s mobile delivery terminal with the commercial invoice attached.`}
+                  : `Trip queues for ${driverName || "the assigned driver"}. They mark Order Dispatched when leaving the godown, then submit POD at the customer.`}
               </p>
             </div>
 
@@ -12903,7 +12943,7 @@ export function ModuleWorkspace({
               <Truck className="size-4 mr-1.5" />
               {selectedOrderForDispatch?.transport_mode === "Manufacturer Vehicle"
                 ? "Confirm & Release for Manufacturer Collection"
-                : "Confirm Assignment & Release to Driver"}
+                : "Assign to Driver (Queued)"}
             </Button>
           </form>
         </SheetContent>

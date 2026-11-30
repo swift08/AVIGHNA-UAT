@@ -637,10 +637,10 @@ export function SupervisorDesk({
             },
             {
               id: "dispatch",
-              title: "Deliver on the road",
+              title: "Mark Order Dispatched",
               detail:
                 outForDeliveryCount === 0
-                  ? "0 on road"
+                  ? "Then deliver on the road"
                   : `${outForDeliveryCount} on road`,
               done: outForDeliveryCount === 0,
               to: "/logistics",
@@ -648,7 +648,7 @@ export function SupervisorDesk({
             {
               id: "pod",
               title: "Confirm delivery / POD",
-              detail: "Mark complete or failed",
+              detail: "After dispatch — mark complete or failed",
               done: outForDeliveryCount === 0,
               to: "/logistics",
             },

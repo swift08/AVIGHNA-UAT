@@ -706,7 +706,8 @@
 .drawer-field > input,
 .drawer-field > select,
 .drawer-field > textarea,
-.drawer-field > div {
+.drawer-field > div,
+.drawer-field > .login-password-wrap {
   display: block;
   width: 100%;
   margin-top: 6px;

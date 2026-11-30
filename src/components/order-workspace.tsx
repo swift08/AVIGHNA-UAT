@@ -924,18 +924,20 @@ export function OrderDetail({
                   >
                     <option value="">-- Choose Company Vehicle --</option>
                     {vehiclesList.map((v) => {
-                      const isDispatched = v.status === "Dispatched / On Delivery";
+                      const unavailable =
+                        v.status === "Dispatched / On Delivery" ||
+                        v.status === "Assigned / Booked";
                       return (
-                        <option key={v.id} value={v.plate_number} disabled={isDispatched}>
+                        <option key={v.id} value={v.plate_number} disabled={unavailable}>
                           {v.plate_number} ({v.make_model}) — [{v.status}]
-                          {isDispatched ? " ⚠️ UNAVAILABLE (IN TRANSIT)" : ""}
+                          {unavailable ? " ⚠️ UNAVAILABLE" : ""}
                         </option>
                       );
                     })}
                   </select>
                   <p className="text-[10px] text-muted-foreground mt-1">
-                    Vehicles currently <strong>Dispatched / On Delivery</strong> cannot be assigned
-                    to another order.
+                    Vehicles that are <strong>Assigned / Booked</strong> or{" "}
+                    <strong>Dispatched / On Delivery</strong> cannot be assigned to another order.
                   </p>
                 </div>
 
@@ -1985,18 +1987,20 @@ export function OrderTable({
                     >
                       <option value="">-- Assign Vehicle Later (Supervisor / Admin) --</option>
                       {vehiclesList.map((v) => {
-                        const isDispatched = v.status === "Dispatched / On Delivery";
+                        const unavailable =
+                          v.status === "Dispatched / On Delivery" ||
+                          v.status === "Assigned / Booked";
                         return (
-                          <option key={v.id} value={v.plate_number} disabled={isDispatched}>
+                          <option key={v.id} value={v.plate_number} disabled={unavailable}>
                             {v.plate_number} ({v.make_model}) — [{v.status}]
-                            {isDispatched ? " ⚠️ UNAVAILABLE (IN TRANSIT)" : ""}
+                            {unavailable ? " ⚠️ UNAVAILABLE" : ""}
                           </option>
                         );
                       })}
                     </select>
                     <p className="text-[10px] text-muted-foreground mt-0.5">
-                      Vehicles currently <strong>Dispatched / On Delivery</strong> cannot be
-                      assigned.
+                      Vehicles that are <strong>Assigned / Booked</strong> or{" "}
+                      <strong>Dispatched / On Delivery</strong> cannot be assigned.
                     </p>
                   </div>
 

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Eye, EyeOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { companies } from "@/lib/workspace-data";
 import {
@@ -60,6 +61,7 @@ function StaffCard({
   );
   const [status, setStatus] = useState<StaffStatus>(user.status || "Active");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [files, setFiles] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const isPending = user.status === "Pending approval";
@@ -268,14 +270,24 @@ function StaffCard({
 
             <label className="drawer-field !gap-1">
               New password
-              <input
-                type="password"
-                value={password}
-                minLength={6}
-                placeholder="At least 6 characters"
-                aria-label={`New password for ${user.name}`}
-                onChange={(e) => setPassword(e.target.value)}
-              />
+              <span className="login-password-wrap">
+                <input
+                  type={showPassword ? "text" : "password"}
+                  value={password}
+                  minLength={6}
+                  placeholder="At least 6 characters"
+                  aria-label={`New password for ${user.name}`}
+                  onChange={(e) => setPassword(e.target.value)}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  tabIndex={-1}
+                >
+                  {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                </button>
+              </span>
             </label>
             <Button
               type="button"
