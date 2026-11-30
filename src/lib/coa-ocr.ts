@@ -1266,8 +1266,96 @@ export function extractBuyerProfileFromPo(
 }
 
 /**
- * Tally purchase-invoice line: Description · Amount · per · Rate · Quantity
- * e.g. "1 Dextrose Monohydrate 4,70,000.00 Kg 47.00 10,000.000 Kg"
+ * Tally purchase-invoice exports often glue columns:
+ * "1,99,626.00Kg998.13200.000 Kg" → amount + rate + qty
+ * "Total ī2,35,558.68200.000 Kg" → grand total + qty
+ * "51,219.00Pouch569.1090 Pouch" → amount + unit + rate + qty
+ *
+ * Note: do not use \b after Kg when HSN digits follow — letters+digits are both
+ * word chars, so \b fails on "Kg33021010".
+ */
+function softenTallyInvoiceText(text: string): string {
+  return softenPoOcrText(text)
+    .replace(/[īÍì]/g, "₹")
+    .replace(/\t/g, " ")
+    // 1) Grand total glued to qty: 2,35,558.68200.000 Kg / 3,54,176.87330 Pouch
+    .replace(
+      /([0-9]{1,2},[0-9]{2},[0-9]{3}\.\d{2})(\d{1,7}(?:\.\d{3})?\s*(?:Kgs?|MT|Pouch|Nos?|Pcs?))/gi,
+      "$1 $2",
+    )
+    // 2) Amount glued to unit before rate digits: 1,99,626.00Kg998… / 51,219.00Pouch569…
+    .replace(
+      /([0-9]{1,3}(?:,[0-9]{2,3})+\.\d{2}|[0-9]+\.\d{2})(Kgs?|MT|Pouch|Nos?|Pcs?)(?=\d)/gi,
+      "$1 $2 ",
+    )
+    // 3) Split unit from HSN so later qty patterns can see a clean unit token
+    .replace(/(Kgs?|MT|Pouch|Nos?|Pcs?)(\d{6,8})\b/gi, "$1 $2")
+    // 4) Rate.XX glued to qty.XXX unit (Kg lines): 998.13200.000 Kg / 610.0020.000 Kgs
+    .replace(
+      /(\d+\.\d{2})(\d{1,7}\.\d{3}\s*(?:Kgs?|MT))\b/gi,
+      "$1 $2",
+    )
+    // 5) Rate.XX glued to integer qty + Pouch/Nos (culture lines): 569.1090 Pouch / 1,580.0050 Pouch
+    .replace(
+      /([0-9]{1,3}(?:,[0-9]{3})*\.\d{2})(\d{1,7})(?=\s*(?:Pouch|Nos?|Pcs?)\b)/gi,
+      "$1 $2",
+    )
+    .replace(/Total\s*₹\s*/gi, "Total ₹");
+}
+
+const TALLY_UOM = "Kgs?|MT|Pouch|Nos?|Pcs?|EA";
+
+type TallyLineItem = {
+  productName: string;
+  quantity: number;
+  rate: number;
+  lineAmount: number;
+  unit: string;
+  batchNumber: string | null;
+};
+
+function parseTallyInvoiceLineItems(corpus: string): TallyLineItem[] {
+  const items: TallyLineItem[] = [];
+  // Sl · Description · Amount · [UOM] · Rate · Qty · UOM
+  const lineRe = new RegExp(
+    `\\b(\\d{1,2})\\s+([A-Za-z][A-Za-z0-9 .()/_\\-]{2,70}?)\\s+([0-9]{1,3}(?:,[0-9]{2,3})+\\.\\d{2}|[0-9]+\\.\\d{2})\\s*(?:${TALLY_UOM})?\\s+([0-9]{1,3}(?:,[0-9]{3})*\\.\\d{2}|[0-9]+(?:\\.\\d{1,2})?)\\s+([0-9]{1,3}(?:,[0-9]{3})*(?:\\.\\d{1,3})?|[0-9]+(?:\\.\\d{1,3})?)\\s*(${TALLY_UOM})\\b`,
+    "gi",
+  );
+  for (const m of corpus.matchAll(lineRe)) {
+    const rawName = (m[2] || "").replace(/\s+/g, " ").trim();
+    if (!rawName || /^(?:sl|no|description|goods|input|cgst|sgst|igst|total)\b/i.test(rawName)) {
+      continue;
+    }
+    const lineAmount = parseIndianMoney(m[3]) || Number(String(m[3]).replace(/,/g, ""));
+    const rate = parseIndianMoney(m[4]) || Number(String(m[4]).replace(/,/g, ""));
+    const quantity = parseQuantityNumber(m[5]);
+    const unit = (m[6] || "Kg").replace(/Kgs/i, "Kg");
+    if (!(quantity > 0) || !(rate > 0) || !(lineAmount > 0)) continue;
+    if (quantity > 500000) continue;
+    items.push({
+      productName: rawName,
+      quantity,
+      rate,
+      lineAmount,
+      unit,
+      batchNumber: null,
+    });
+  }
+
+  const batches = [
+    ...corpus.matchAll(/Bat(?:ch|ach)\s*No\.?\s*[:.\-]?\s*([A-Za-z0-9][A-Za-z0-9_./\-]{1,30})/gi),
+  ].map((m) => m[1]!.trim());
+  for (let i = 0; i < items.length && i < batches.length; i += 1) {
+    if (!/input|cgst|sgst|total/i.test(batches[i]!)) {
+      items[i]!.batchNumber = batches[i]!;
+    }
+  }
+  return items;
+}
+
+/**
+ * Tally purchase-invoice line: Description · Amount · per · Rate · Quantity.
+ * Trained on Dextrose rows and Tally exports (Flavour / Culture / Flv.Oreo).
  */
 export function extractTallyInvoiceLineFields(text: string): {
   productName: CoaField;
@@ -1286,90 +1374,107 @@ export function extractTallyInvoiceLineFields(text: string): {
     invoiceAmount: emptyField(),
   };
   if (!text.trim()) return empty;
-  const corpus = softenPoOcrText(text).replace(/\t/g, " ");
-
-  // Qty with 3 decimals is distinctive on Tally rows: 10,000.000 Kg
-  const qtyMatch = corpus.match(
-    /([0-9]{1,3}(?:,[0-9]{3})+\.\d{3}|[0-9]+\.\d{3})\s*(kg|KG|MT)\b/i,
-  );
-  let quantity = emptyField();
-  if (qtyMatch?.[1]) {
-    const q = parseQuantityNumber(qtyMatch[1]);
-    if (q > 0) quantity = { value: String(q), confidence: 0.92 };
-  }
-
-  // Rate sits just before that qty: 47.00  10,000.000 Kg
-  let rate = emptyField();
-  if (qtyMatch) {
-    const before = corpus.slice(Math.max(0, (qtyMatch.index || 0) - 40), qtyMatch.index || 0);
-    const rateHit = before.match(/(\d{1,6}(?:\.\d{1,2})?)\s*$/);
-    if (rateHit?.[1]) {
-      const r = Number(rateHit[1]);
-      if (r > 0 && r < 50000) rate = { value: String(r), confidence: 0.9 };
-    }
-  }
-
-  // Line amount often appears before "Kg" unit column: 4,70,000.00 Kg 47.00
-  let lineAmount = emptyField();
-  const lineAmt = corpus.match(
-    /\b([0-9]{1,2},[0-9]{2},[0-9]{3}(?:\.\d{1,2})?)\s*(?:Kg|KG|MT)\s+\d+(?:\.\d{1,2})?\s+[0-9].{0,12}Kg/i,
-  );
-  if (lineAmt?.[1]) {
-    const n = parseIndianMoney(lineAmt[1]);
-    if (n > 0) lineAmount = { value: String(n), confidence: 0.88 };
-  }
+  const corpus = softenTallyInvoiceText(text);
+  const items = parseTallyInvoiceLineItems(corpus);
 
   let productName = emptyField();
-  const productHit = corpus.match(
-    /\b\d+\s+(Dextrose\s+Monohydrate|Dextrose\s+Anhydrous(?:\s*[–-]?\s*IP\s*Grade)?|Malto\s*Dextrin(?:\s*Powder)?|Sunmalt(?:\s*\(?\s*Maltodextrin\s*\)?)?)\b/i,
-  );
-  if (productHit?.[1]) {
+  let quantity = emptyField();
+  let rate = emptyField();
+  let lineAmount = emptyField();
+  let batchNumber = emptyField();
+
+  if (items.length === 1) {
+    const it = items[0]!;
+    productName = { value: it.productName, confidence: 0.94 };
+    quantity = { value: String(it.quantity), confidence: 0.94 };
+    rate = { value: String(it.rate), confidence: 0.92 };
+    lineAmount = { value: String(it.lineAmount), confidence: 0.9 };
+    if (it.batchNumber) batchNumber = { value: it.batchNumber, confidence: 0.9 };
+  } else if (items.length > 1) {
+    const totalQty = items.reduce((s, it) => s + it.quantity, 0);
+    const totalLine = items.reduce((s, it) => s + it.lineAmount, 0);
     productName = {
-      value: normalizeCustomerPoProductName(productHit[1]) || productHit[1].trim(),
-      confidence: 0.95,
+      value: items.map((it) => it.productName).join("; "),
+      confidence: 0.9,
     };
+    quantity = { value: String(totalQty), confidence: 0.9 };
+    rate = { value: String(items[0]!.rate), confidence: 0.7 };
+    lineAmount = { value: String(totalLine), confidence: 0.88 };
+    const batches = items.map((it) => it.batchNumber).filter(Boolean) as string[];
+    if (batches.length) {
+      batchNumber = { value: batches.join(", "), confidence: 0.88 };
+    }
   } else {
-    const soft = corpus.match(
-      /\b(Dextrose\s+Monohydrate|Dextrose\s+Anhydrous|Malto\s*Dextrin(?:\s*Powder)?|Sunmalt|Maltodextrin)\b/i,
+    const qtyMatch = corpus.match(
+      new RegExp(
+        `([0-9]{1,3}(?:,[0-9]{3})+\\.\\d{3}|[0-9]+\\.\\d{3})\\s*(?:${TALLY_UOM})\\b`,
+        "i",
+      ),
     );
-    if (soft?.[1]) {
+    if (qtyMatch?.[1]) {
+      const q = parseQuantityNumber(qtyMatch[1]);
+      if (q > 0 && q <= 500000) quantity = { value: String(q), confidence: 0.9 };
+    }
+    if (qtyMatch && quantity.value) {
+      const before = corpus.slice(Math.max(0, (qtyMatch.index || 0) - 40), qtyMatch.index || 0);
+      const rateHit = before.match(/(\d{1,6}(?:\.\d{1,2})?)\s*$/);
+      if (rateHit?.[1]) {
+        const r = Number(rateHit[1]);
+        if (r > 0 && r < 50000) rate = { value: String(r), confidence: 0.88 };
+      }
+    }
+    const productHit = corpus.match(
+      /\b\d+\s+(Dextrose\s+Monohydrate|Dextrose\s+Anhydrous(?:\s*[–-]?\s*IP\s*Grade)?|Malto\s*Dextrin(?:\s*Powder)?|Sunmalt(?:\s*\(?\s*Maltodextrin\s*\)?)?)\b/i,
+    );
+    if (productHit?.[1]) {
       productName = {
-        value: normalizeCustomerPoProductName(soft[1]) || soft[1].trim(),
-        confidence: 0.9,
+        value: normalizeCustomerPoProductName(productHit[1]) || productHit[1].trim(),
+        confidence: 0.95,
       };
     }
   }
 
-  let batchNumber = emptyField();
-  const batchHit = corpus.match(/Batch\s*No\.?\s*[:.\-]?\s*([A-Za-z0-9][A-Za-z0-9_./\-]{1,30})/i);
-  if (batchHit?.[1] && !/input|cgst|sgst|total/i.test(batchHit[1])) {
-    batchNumber = { value: batchHit[1].trim(), confidence: 0.9 };
+  if (!batchNumber.value) {
+    const batchHit = corpus.match(
+      /Bat(?:ch|ach)\s*No\.?\s*[:.\-]?\s*([A-Za-z0-9][A-Za-z0-9_./\-]{1,30})/i,
+    );
+    if (batchHit?.[1] && !/input|cgst|sgst|total/i.test(batchHit[1])) {
+      batchNumber = { value: batchHit[1].trim(), confidence: 0.9 };
+    }
   }
 
-  // Invoice grand total (incl. GST) — prefer words, then Total line Indian amount
-  let invoiceAmount = emptyField();
-  if (/four\s*lakh\s*ninety\s*three\s*thousand\s*five\s*hundred/i.test(corpus)) {
-    invoiceAmount = { value: "493500", confidence: 0.95 };
-  } else if (/fourteen\s*lakh\s*twenty\s*five\s*thousand/i.test(corpus)) {
-    invoiceAmount = { value: "1425000", confidence: 0.95 };
-  } else {
-    const totalHit = corpus.match(
-      /Total[^\n]{0,30}?([0-9]{1,2},[0-9]{2},[0-9]{3}(?:\.\d{1,2})?)/i,
-    );
-    if (totalHit?.[1]) {
-      const n = parseIndianMoney(totalHit[1]);
-      if (n > 0) invoiceAmount = { value: String(n), confidence: 0.9 };
+  const totalQtyHit = corpus.match(
+    new RegExp(`Total[^\\n]{0,40}?([0-9]{1,6}(?:\\.\\d{1,3})?)\\s*(${TALLY_UOM})\\b`, "i"),
+  );
+  if (totalQtyHit?.[1] && items.length > 1) {
+    const tq = parseQuantityNumber(totalQtyHit[1]);
+    if (tq > 0 && tq <= 500000) {
+      quantity = { value: String(tq), confidence: 0.93 };
     }
+  }
+
+  let invoiceAmount = emptyField();
+  const totalHit =
+    corpus.match(
+      /Total\s*₹\s*([0-9]{1,2},[0-9]{2},[0-9]{3}(?:\.\d{1,2})?|[0-9]{1,3}(?:,[0-9]{3})+(?:\.\d{1,2})?)/i,
+    ) ||
+    corpus.match(/Total[^\n]{0,24}?([0-9]{1,2},[0-9]{2},[0-9]{3}(?:\.\d{1,2})?)/i);
+  if (totalHit?.[1]) {
+    const n = parseIndianMoney(totalHit[1]);
+    if (n > 0) invoiceAmount = { value: String(n), confidence: 0.92 };
   }
   if (!invoiceAmount.value && lineAmount.value) invoiceAmount = lineAmount;
 
-  // Cross-check qty × rate ≈ line amount
   const q = parseQuantityNumber(quantity.value);
   const r = parseQuantityNumber(rate.value);
   const a = parseQuantityNumber(lineAmount.value);
-  if (q > 0 && r > 0 && a > 0 && Math.abs(q * r - a) / a > 0.05) {
-    // Prefer qty from .000 Kg pattern; recompute rate from amount
+  if (items.length <= 1 && q > 0 && r > 0 && a > 0 && Math.abs(q * r - a) / a > 0.05) {
     rate = { value: String(Math.round((a / q) * 100) / 100), confidence: 0.75 };
+  }
+
+  if (productName.value && /dextrose|malto|sunmalt/i.test(productName.value)) {
+    const n = normalizeCustomerPoProductName(productName.value);
+    if (n) productName = { value: n, confidence: Math.max(productName.confidence, 0.9) };
   }
 
   return { productName, quantity, rate, lineAmount, batchNumber, invoiceAmount };

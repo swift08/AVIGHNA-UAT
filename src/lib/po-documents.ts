@@ -75,11 +75,21 @@ export function listPurchaseOrderDocumentIds() {
 /** Guess supplier invoice no. from common Tally export names like Purchase_MH0026113992.pdf */
 export function invoiceNumberFromFileName(name?: string | null): string | null {
   if (!name) return null;
-  const base = name.replace(/\.[^.]+$/, "");
+  const base = name
+    .replace(/\.[^.]+$/, "")
+    .replace(/\s*\(\d+\)\s*$/g, "")
+    .trim();
   const m =
-    base.match(/Purchase[_\-\s]?([A-Za-z0-9][A-Za-z0-9/.\-]{4,30})$/i) ||
-    base.match(/\b([A-Z]{2,6}\d{6,}|[A-Z]{2,6}\/\d{2}-\d{2}\/\d+)\b/);
-  return m?.[1]?.trim() || null;
+    // Purchase_CVFL_26-27_1377 → CVFL/26-27/1377
+    base.match(/Purchase[_\-\s]?([A-Z]{2,8})[_\-](\d{2})[_\-](\d{2})[_\-](\d{2,6})$/i) ||
+    base.match(/Purchase[_\-\s]?([A-Za-z0-9][A-Za-z0-9/.\-]{4,40})$/i) ||
+    base.match(/\b([A-Z]{2,8}\/\d{2}-\d{2}\/\d+)\b/i) ||
+    base.match(/\b([A-Z]{2,6}\d{6,})\b/);
+  if (!m) return null;
+  if (m.length >= 5 && m[2] && m[3] && m[4]) {
+    return `${m[1]!.toUpperCase()}/${m[2]}-${m[3]}/${m[4]}`;
+  }
+  return m[1]?.trim() || null;
 }
 
 /** Logistics / supervisor: save supplier invoice file + OCR confirm fields. */

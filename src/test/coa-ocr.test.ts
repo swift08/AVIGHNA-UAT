@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   extractInvoiceAmountFromText,
   extractPurchaseInvoiceRefs,
+  extractTallyInvoiceLineFields,
   fieldStatus,
   heuristicExtractFromText,
   normalizeDateValue,
@@ -93,5 +94,36 @@ CVFL/26-27/1377  dt.
 `);
     expect(noEway.invoiceNumber.value).toBe("CVFL/26-27/1377");
     expect(noEway.ewayBillNumber.value).toBeNull();
+  });
+
+  it("reads glued Tally purchase invoices (MH / CHN / CVFL layouts)", () => {
+    const mh = extractTallyInvoiceLineFields(`
+1 Flavour Vanilla 2525 1,99,626.00Kg998.13200.000 Kg33021010
+Total ī2,35,558.68200.000 Kg
+`);
+    expect(mh.productName.value).toMatch(/Flavour Vanilla/i);
+    expect(mh.quantity.value).toBe("200");
+    expect(mh.rate.value).toBe("998.13");
+    expect(mh.invoiceAmount.value).toBe("235558.68");
+
+    const cvfl = extractTallyInvoiceLineFields(`
+1 Flv.Oreo Black Rings IND1250604 12,200.00Kgs610.0020.000 Kgs33021010
+Total ī14,396.0020.000 Kgs
+`);
+    expect(cvfl.productName.value).toMatch(/Oreo/i);
+    expect(cvfl.quantity.value).toBe("20");
+    expect(cvfl.rate.value).toBe("610");
+    expect(cvfl.invoiceAmount.value).toBe("14396");
+
+    const chn = extractTallyInvoiceLineFields(`
+1 Culture FD-DVS CHN-11(50U) 51,219.00Pouch569.1090 Pouch30029030
+Batch No : 3831839
+2 Culture FD-DVS STI-13 200U 79,000.00Pouch1,580.0050 Pouch30029090
+Batch No : 3849998
+Total ī3,54,176.87330 Pouch
+`);
+    expect(chn.quantity.value).toBe("330");
+    expect(chn.invoiceAmount.value).toBe("354176.87");
+    expect(chn.batchNumber.value).toMatch(/3831839/);
   });
 });

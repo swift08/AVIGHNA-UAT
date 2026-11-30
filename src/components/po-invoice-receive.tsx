@@ -30,9 +30,13 @@ import {
   guessCoaMimeType,
   isCoaImageFile,
   isPdfFile,
+  ocrPdfPagesInBrowser,
 } from "@/lib/coa-client-ocr";
-import { extractCoaDocument } from "@/lib/coa-service";
-import { patchPurchaseOrderDocumentMeta } from "@/lib/po-documents";
+import { extractCoaDocument, extractPdfPlainText } from "@/lib/coa-service";
+import {
+  invoiceNumberFromFileName,
+  patchPurchaseOrderDocumentMeta,
+} from "@/lib/po-documents";
 import {
   poPaymentRemaining,
   poPaymentStatus,
@@ -203,12 +207,13 @@ export function PoInvoiceReceiveSheet({
     setStage("review");
   };
 
-  const applyOcrToReceive = (sourceText: string, base: CoaExtraction) => {
+  const applyOcrToReceive = (sourceText: string, base: CoaExtraction, fileName?: string | null) => {
     if (!po) return;
     const refs = extractPurchaseInvoiceRefs(sourceText);
     const tally = extractTallyInvoiceLineFields(sourceText);
     const poFields = extractCustomerPoFields(sourceText);
     const amountField = extractInvoiceAmountFromText(sourceText);
+    const fileHint = invoiceNumberFromFileName(fileName || ocrFileName);
 
     let next = { ...base };
     // Apply invoice-specific fields before COA finalize (which can rewrite product names).
@@ -220,6 +225,7 @@ export function PoInvoiceReceiveSheet({
     else if (poFields.quantity.value) next.dispatchQuantity = poFields.quantity;
     if (tally.batchNumber.value) next.batchNumber = tally.batchNumber;
     if (refs.invoiceNumber.value) next.invoiceNumber = refs.invoiceNumber;
+    else if (fileHint) next.invoiceNumber = { value: fileHint, confidence: 0.7 };
     if (refs.ewayBillNumber.value) next.ewayBillNumber = refs.ewayBillNumber;
     if (refs.invoiceDate.value) {
       next.invoiceDate = {
@@ -242,6 +248,9 @@ export function PoInvoiceReceiveSheet({
       next.batchNumber = tally.batchNumber;
     }
     if (refs.invoiceNumber.value) next.invoiceNumber = refs.invoiceNumber;
+    else if (fileHint && !next.invoiceNumber.value) {
+      next.invoiceNumber = { value: fileHint, confidence: 0.7 };
+    }
     if (refs.ewayBillNumber.value) next.ewayBillNumber = refs.ewayBillNumber;
     if (tally.invoiceAmount.value) next.invoiceAmount = tally.invoiceAmount;
 
@@ -314,7 +323,52 @@ export function PoInvoiceReceiveSheet({
 
       let next = browserExtraction;
       let sourceText = ocrText;
-      if (actorRole) {
+
+      // Prefer dedicated PDF text extract (unpdf on Vercel) — same path as Customer PO.
+      if (isPdfFile(file) && actorRole) {
+        try {
+          const plain = await extractPdfPlainText({
+            data: {
+              actorRole,
+              fileName: file.name,
+              mimeType,
+              base64: encoded,
+            },
+          });
+          if (plain.ok && plain.text.trim().length > sourceText.trim().length) {
+            sourceText = plain.text.trim();
+          } else if (plain.ok && plain.text.trim() && !sourceText.trim()) {
+            sourceText = plain.text.trim();
+          } else if (!plain.ok && !sourceText.trim()) {
+            browserError = plain.error || browserError;
+          }
+        } catch (err) {
+          if (!sourceText.trim()) {
+            browserError =
+              err instanceof Error ? err.message : browserError || "Could not read PDF on server.";
+          }
+        }
+      }
+
+      // Scanned / weak PDFs: render pages + browser Tesseract.
+      if (isPdfFile(file) && sourceText.trim().length < 120) {
+        try {
+          const scanned = await ocrPdfPagesInBrowser(file, { maxPages: 3 });
+          if (scanned.text.trim().length > sourceText.trim().length) {
+            sourceText = scanned.text.trim();
+            browserError = undefined;
+          } else if (!sourceText.trim() && scanned.error) {
+            browserError = scanned.error;
+          }
+        } catch (err) {
+          if (!sourceText.trim()) {
+            browserError =
+              err instanceof Error ? err.message : browserError || "PDF OCR failed.";
+          }
+        }
+      }
+
+      if (actorRole && (!isPdfFile(file) || sourceText.trim().length < 120)) {
         try {
           const res = await extractCoaDocument({
             data: {
@@ -339,7 +393,7 @@ export function PoInvoiceReceiveSheet({
             );
           }
         } catch (serverErr) {
-          // Browser PDF text is enough — don't block receive on server OCR failure.
+          // Browser / unpdf text is enough — don't block receive on server OCR failure.
           if (!sourceText.trim()) {
             setOcrWarning(
               serverErr instanceof Error
@@ -349,14 +403,18 @@ export function PoInvoiceReceiveSheet({
           }
         }
       } else if (!sourceText.trim()) {
-        setOcrWarning("Sign in to auto-read the invoice, or enter details manually.");
+        setOcrWarning(
+          actorRole
+            ? browserError || "Could not auto-read this invoice. Enter details manually."
+            : "Sign in to auto-read the invoice, or enter details manually.",
+        );
       }
 
       if (!sourceText.trim() && browserError) {
         setOcrWarning(browserError);
       }
 
-      applyOcrToReceive(sourceText, next || seedFromPo());
+      applyOcrToReceive(sourceText, next || seedFromPo(), file.name);
       setStage("review");
       toast.message(
         sourceText.trim()
