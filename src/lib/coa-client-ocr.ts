@@ -211,6 +211,92 @@ async function createOcrWorker() {
 }
 
 /**
+ * Render PDF pages to canvas and OCR them (scanned / image-only PDFs).
+ * Runs entirely in the browser — Vercel serverless cannot bundle Poppler/Tesseract.
+ */
+export async function ocrPdfPagesInBrowser(
+  file: File,
+  options?: { maxPages?: number },
+): Promise<{ text: string; error?: string }> {
+  if (!isPdfFile(file)) {
+    return { text: "", error: "Not a PDF file." };
+  }
+  let worker: Awaited<ReturnType<typeof createOcrWorker>> | null = null;
+  try {
+    const data = new Uint8Array(await file.arrayBuffer());
+    const pdfjs = await import("pdfjs-dist");
+    const loadingTask = pdfjs.getDocument({
+      data,
+      disableWorker: true,
+      isEvalSupported: false,
+      useSystemFonts: true,
+    } as never);
+    const pdf = await loadingTask.promise;
+    const maxPages = Math.min(pdf.numPages, options?.maxPages ?? 3);
+    const pageTexts: string[] = [];
+    worker = await createOcrWorker();
+    await worker.setParameters({
+      tessedit_pageseg_mode: "6",
+      preserve_interword_spaces: "1",
+    });
+
+    for (let i = 1; i <= maxPages; i += 1) {
+      const page = await pdf.getPage(i);
+      const base = page.getViewport({ scale: 1 });
+      // Aim ~1600–2200px wide for readable OCR without huge canvases.
+      const scale = Math.min(2.4, Math.max(1.6, 1800 / base.width));
+      const viewport = page.getViewport({ scale });
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.ceil(viewport.width);
+      canvas.height = Math.ceil(viewport.height);
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      if (!ctx) continue;
+      await page.render({ canvasContext: ctx, viewport, canvas } as never).promise;
+      // Mild contrast boost for faded scans
+      try {
+        const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const d = img.data;
+        for (let p = 0; p < d.length; p += 4) {
+          const g = 0.299 * d[p]! + 0.587 * d[p + 1]! + 0.114 * d[p + 2]!;
+          const t = g > 185 ? 255 : g < 95 ? 0 : g;
+          d[p] = d[p + 1] = d[p + 2] = t;
+        }
+        ctx.putImageData(img, 0, 0);
+      } catch {
+        // Ignore ImageData failures
+      }
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob((b) => resolve(b), "image/png"),
+      );
+      if (!blob) continue;
+      const pass = await worker.recognize(blob);
+      if (pass.data.text?.trim()) pageTexts.push(pass.data.text.trim());
+    }
+
+    const text = pageTexts.join("\n\n").replace(/\n{3,}/g, "\n\n").trim();
+    return {
+      text,
+      ...(text
+        ? {}
+        : { error: "OCR found no text on PDF pages. Try a clearer scan or photo." }),
+    };
+  } catch (err) {
+    return {
+      text: "",
+      error: err instanceof Error ? err.message : "PDF page OCR failed.",
+    };
+  } finally {
+    if (worker) {
+      try {
+        await worker.terminate();
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+/**
  * Browser-side Tesseract OCR for hosted sites (Vercel serverless cannot run
  * multi-pass Node OCR reliably).
  */

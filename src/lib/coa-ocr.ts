@@ -303,7 +303,15 @@ function softenPoOcrText(text: string): string {
     // Z5000000KQ → 2500000 Kg (leading 2 misread as Z)
     .replace(/Z(\d{6,7})\s*K[gQ]/gi, "2$1 Kg")
     .replace(/(\d):(\d{2},?\d{3})/g, "$1,$2")
-    .replace(/%\s*(\d)/g, "₹ $1");
+    .replace(/%\s*(\d)/g, "₹ $1")
+    // unpdf / some PDF.js builds glue tokens: "2000001941PO No :" / "18-11-2026PO Date :"
+    .replace(/(\d{6,14})(PO\s*No\.?\s*:)/gi, "$1 $2")
+    .replace(/(\d{1,2}[./\-]\d{1,2}[./\-]\d{2,4})(PO\s*Date\s*:)/gi, "$1 $2")
+    .replace(/(CIN\s*No\.?\s*:?)(\d{2}[A-Z]{5}\d{4}[A-Z])/gi, "$1 $2")
+    .replace(/(\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9])(GST\s*No\.?\s*:)/gi, "$1 $2")
+    // Insert space before an UPPERCASE run glued after an email (no /i — that
+    // would treat the "m" in ".com" as (?=[A-Z]) and split to ".co m").
+    .replace(/([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})(?=[A-Z]{2,})/g, "$1 ");
 }
 
 /** Parse Indian / OCR-noisy money like 14,25,000.00 or 14:25000.00 */
@@ -979,6 +987,107 @@ export function applyCustomerPoFileNameHints(
   return fields;
 }
 
+const GSTIN_FORMAT_RE = /^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9]$/i;
+const EMAIL_FORMAT_RE = /^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$/i;
+
+/**
+ * Validate / sanitize extracted PO + buyer fields before the review screen.
+ * Drops invented or cross-check-failing values; never fabricates replacements.
+ */
+export function validateCustomerPoExtraction(
+  fields: ReturnType<typeof extractCustomerPoFields>,
+  profile: ReturnType<typeof extractBuyerProfileFromPo>,
+): {
+  fields: ReturnType<typeof extractCustomerPoFields>;
+  profile: ReturnType<typeof extractBuyerProfileFromPo>;
+  notes: string[];
+} {
+  const notes: string[] = [];
+  const next = { ...fields };
+  const nextProfile = { ...profile };
+
+  if (next.poNumber.value && !/\d/.test(next.poNumber.value)) {
+    notes.push("Dropped non-numeric PO number.");
+    next.poNumber = emptyField();
+  }
+
+  const qty = parseQuantityNumber(next.quantity.value);
+  const rate = parseQuantityNumber(next.rate.value);
+  const line = parseIndianMoney(next.lineAmount.value);
+
+  if (next.quantity.value && !(qty > 0 && qty <= 500000)) {
+    notes.push("Dropped out-of-range quantity.");
+    next.quantity = emptyField();
+  }
+  if (next.rate.value && !(rate > 0 && rate < 500000)) {
+    notes.push("Dropped out-of-range rate.");
+    next.rate = emptyField();
+  }
+
+  // Soft qty×rate vs line amount check (allow GST / rounding / freight).
+  if (qty > 0 && rate > 0 && line > 0) {
+    const product = qty * rate;
+    const ratio = line / product;
+    // Line may be excl. tax (~1x), or incl. ~18% GST (~1.18x), or with extras.
+    if (ratio < 0.85 || ratio > 1.45) {
+      notes.push("Line amount does not match qty × rate; keeping both for review.");
+    }
+  } else if (qty > 0 && rate > 0 && !next.lineAmount.value) {
+    // Compute display total only when missing — not inventing from thin air for tax.
+    next.lineAmount = {
+      value: String(Math.round(qty * rate * 100) / 100),
+      confidence: 0.7,
+    };
+  }
+
+  if (nextProfile.gstin.value && !GSTIN_FORMAT_RE.test(nextProfile.gstin.value)) {
+    notes.push("Dropped invalid GSTIN format.");
+    nextProfile.gstin = emptyField();
+  }
+  if (nextProfile.email.value && !EMAIL_FORMAT_RE.test(nextProfile.email.value)) {
+    notes.push("Dropped invalid email.");
+    nextProfile.email = emptyField();
+  }
+
+  // Address sanity: reject tiny fragments / pure labels / vendor letterheads.
+  const addr = (nextProfile.address.value || "").trim();
+  if (addr) {
+    if (
+      addr.length < 12 ||
+      /^(bill\s*to|ship\s*to|address|india)$/i.test(addr) ||
+      isOwnVendorName(addr)
+    ) {
+      notes.push("Dropped unrelated address fragment.");
+      nextProfile.address = emptyField();
+    }
+  }
+
+  if (next.customerName.value && isOwnVendorName(next.customerName.value)) {
+    notes.push("Dropped own-vendor name as customer.");
+    next.customerName = emptyField();
+  }
+
+  return { fields: next, profile: nextProfile, notes };
+}
+
+/** True when extracted PDF text is too thin for reliable PO parsing (trigger OCR). */
+export function isCustomerPoTextInsufficient(
+  text: string,
+  fields?: ReturnType<typeof extractCustomerPoFields>,
+): boolean {
+  const t = text.trim();
+  if (t.length < 120) return true;
+  if (!fields) return t.length < 280;
+  const core =
+    Number(Boolean(fields.poNumber.value)) +
+    Number(Boolean(fields.customerName.value)) +
+    Number(Boolean(fields.productName.value)) +
+    Number(Boolean(fields.quantity.value)) +
+    Number(Boolean(fields.rate.value));
+  // Partial text PDFs (headers only) still need OCR / better extract.
+  return core < 3 && t.length < 900;
+}
+
 /** Buyer (customer) profile fields from an inbound PO — never vendor / Ganesh Inc. */
 export function extractBuyerProfileFromPo(
   text: string,
@@ -1026,24 +1135,38 @@ export function extractBuyerProfileFromPo(
   if (billingGst?.[1] && !OWN_VENDOR_GSTIN_RE.test(billingGst[1])) {
     gstin = { value: billingGst[1].toUpperCase(), confidence: 0.92 };
   }
+  // Navkar / SAP letterheads often mis-label GSTIN as "CIN No:"
+  if (!gstin.value) {
+    const cinLabeledGst = corpus.match(
+      /CIN\s*No\.?\s*:?\s*(\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9])/i,
+    );
+    if (cinLabeledGst?.[1] && !OWN_VENDOR_GSTIN_RE.test(cinLabeledGst[1])) {
+      gstin = { value: cinLabeledGst[1].toUpperCase(), confidence: 0.88 };
+    }
+  }
   if (!gstin.value) {
     const all = [...corpus.matchAll(GSTIN_TOKEN_RE)].map((m) => m[1]!.toUpperCase());
     const buyerGst = all.find((g) => !OWN_VENDOR_GSTIN_RE.test(g));
     if (buyerGst) gstin = { value: buyerGst, confidence: 0.8 };
   }
 
-  // Emails: prefer purchase/billing/@company domain; skip vendor-looking ones next to Ganesh
+  // Emails: prefer purchase/billing/@company domain; skip vendor-looking ones next to Ganesh.
+  // Bounded TLDs avoid glued PDF text (…comU24100…) truncating to ".co".
+  // Do not use bare "Purchase" as a label — it matches the local-part of purchase@…
+  const EMAIL_TOKEN_SRC =
+    "([A-Z0-9._%+-]+@[A-Z0-9.-]+\\.(?:com|co\\.in|net|org|in|io|biz|info))";
   let email = emptyField();
   const labeledEmail = corpus.match(
-    /(?:Purchase|Billing|Accounts|Email)\s*[:.\-]?\s*([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})/i,
+    new RegExp(
+      `(?:Billing|Accounts|E-?mail|Purchase\\s*E-?mail)\\s*[:.\\-]?\\s*${EMAIL_TOKEN_SRC}`,
+      "i",
+    ),
   );
   if (labeledEmail?.[1] && !/ganesh|asianapex|shashiachar/i.test(labeledEmail[1])) {
     email = { value: labeledEmail[1], confidence: 0.9 };
   }
   if (!email.value) {
-    const emails = [...corpus.matchAll(/\b([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})\b/gi)].map(
-      (m) => m[1]!,
-    );
+    const emails = [...corpus.matchAll(new RegExp(EMAIL_TOKEN_SRC, "gi"))].map((m) => m[1]!);
     const preferred =
       emails.find((e) => /purchase|billing|accounts|order|info@/i.test(e)) ||
       emails.find((e) => !/ganesh|asianapex|shashiachar|gmail\.com/i.test(e)) ||
@@ -1051,7 +1174,7 @@ export function extractBuyerProfileFromPo(
     if (preferred) email = { value: preferred, confidence: 0.75 };
   }
 
-  // Phone: labeled "Phone No" near buyer block first
+  // Phone: mobile first; then landline (e.g. +91 80 22157444)
   let phone = emptyField();
   const phoneNo = corpus.match(/Phone\s*No\.?\s*[:.\-]?\s*([6-9]\d{9})\b/i);
   if (phoneNo?.[1]) phone = { value: phoneNo[1], confidence: 0.9 };
@@ -1060,6 +1183,17 @@ export function extractBuyerProfileFromPo(
       /(?:Tel|Mobile|Phone)\s*(?:No\.?)?\s*[:.\-]?\s*(?:\+91[\s-]?)?([6-9]\d{9})\b/i,
     );
     if (tel?.[1]) phone = { value: tel[1], confidence: 0.8 };
+  }
+  if (!phone.value) {
+    const landline = corpus.match(
+      /(?:Tel|Phone|Fax)\s*[:.\-]?\s*(?:\+91[\s-]?)?(0?\d{2,4}[\s-]?\d{6,8})\b/i,
+    );
+    if (landline?.[1]) {
+      const digits = landline[1].replace(/\D/g, "");
+      if (digits.length >= 8 && digits.length <= 12) {
+        phone = { value: landline[1].replace(/\s+/g, " ").trim(), confidence: 0.7 };
+      }
+    }
   }
 
   // Registered Office / Bill To address for the buyer

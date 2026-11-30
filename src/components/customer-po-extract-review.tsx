@@ -15,8 +15,10 @@ import {
   extractCustomerPoFields,
   fieldStatus,
   finalizeCoaExtraction,
+  isCustomerPoTextInsufficient,
   normalizeDateValue,
   parseQuantityNumber,
+  validateCustomerPoExtraction,
   type CoaField,
 } from "@/lib/coa-ocr";
 import {
@@ -25,6 +27,7 @@ import {
   guessCoaMimeType,
   isCoaImageFile,
   isPdfFile,
+  ocrPdfPagesInBrowser,
 } from "@/lib/coa-client-ocr";
 import { extractCoaDocument, extractPdfPlainText } from "@/lib/coa-service";
 import type { RoleType } from "@/lib/auth-service";
@@ -218,8 +221,9 @@ export async function readCustomerPoFromFile(opts: {
 
     let sourceText = ocrText;
     let serverExtraction: Awaited<ReturnType<typeof extractCoaDocument>> | null = null;
+    let rawDebugLen = ocrText.trim().length;
 
-    // Customer PO PDFs: dedicated fast server text extract (no AI / COA path).
+    // Customer PO PDFs: dedicated fast server text extract (unpdf on Vercel; no AI).
     if (isPdfFile(file)) {
       try {
         const plain = await extractPdfPlainText({
@@ -235,12 +239,36 @@ export async function readCustomerPoFromFile(opts: {
         } else if (plain.ok && plain.text.trim() && !sourceText.trim()) {
           sourceText = plain.text.trim();
         } else if (!plain.ok && !sourceText.trim()) {
+          // Keep server message only when we truly have no text yet — OCR may still recover.
           browserError = plain.error || browserError;
         }
+        if (plain.ok) rawDebugLen = Math.max(rawDebugLen, plain.text.trim().length);
       } catch (err) {
         if (!sourceText.trim()) {
           browserError =
             err instanceof Error ? err.message : browserError || "Could not read PDF on server.";
+        }
+      }
+    }
+
+    // Scanned / weak text PDFs: render pages + Tesseract in the browser (Vercel-safe).
+    if (isPdfFile(file)) {
+      const probe = extractCustomerPoFields(sourceText || "");
+      if (isCustomerPoTextInsufficient(sourceText || "", probe)) {
+        try {
+          const scanned = await ocrPdfPagesInBrowser(file, { maxPages: 3 });
+          if (scanned.text.trim().length > sourceText.trim().length) {
+            sourceText = scanned.text.trim();
+            browserError = undefined;
+          } else if (!sourceText.trim() && scanned.error) {
+            browserError = scanned.error;
+          }
+          rawDebugLen = Math.max(rawDebugLen, scanned.text.trim().length);
+        } catch (err) {
+          if (!sourceText.trim()) {
+            browserError =
+              err instanceof Error ? err.message : browserError || "PDF OCR failed.";
+          }
         }
       }
     }
@@ -297,10 +325,14 @@ export async function readCustomerPoFromFile(opts: {
       (preferredCustomerId && customers.find((c) => c.id === preferredCustomerId)) ||
       matchCustomer(customers, fields.customerName.value);
 
-    const profile = extractBuyerProfileFromPo(
+    let profile = extractBuyerProfileFromPo(
       sourceText || ocrText || "",
       fields.customerName.value,
     );
+
+    const validated = validateCustomerPoExtraction(fields, profile);
+    fields = validated.fields;
+    profile = validated.profile;
 
     const missing: string[] = [];
     if (!fields.poNumber.value) missing.push("PO number");
@@ -310,7 +342,7 @@ export async function readCustomerPoFromFile(opts: {
     if (!fields.rate.value) missing.push("rate");
 
     let warning: string | null = null;
-    if (!sourceText.trim()) {
+    if (!sourceText.trim() && rawDebugLen <= 0) {
       warning =
         browserError ||
         (res && !res.ok ? res.error : null) ||

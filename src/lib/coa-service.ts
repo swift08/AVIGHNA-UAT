@@ -274,7 +274,28 @@ function isVercelRuntime() {
   return Boolean(process.env["VERCEL"] || process.env["AWS_LAMBDA_FUNCTION_NAME"]);
 }
 
-/** Node pdfjs fallback when pdf-parse fails on serverless. */
+/**
+ * Prefer unpdf on every runtime (local + Vercel). It ships a serverless PDF.js
+ * build with no native binaries — pdf-parse / pdfjs-dist often fail to bundle
+ * correctly on Vercel and return empty text ("may be a scan").
+ */
+async function extractPdfTextWithUnpdf(bytes: Buffer): Promise<string> {
+  try {
+    const { extractText, getDocumentProxy } = await import("unpdf");
+    // PDF.js takes ownership of the buffer — copy so callers can reuse bytes.
+    const data = new Uint8Array(bytes);
+    const pdf = await getDocumentProxy(data);
+    const maxPages = Math.min(pdf.numPages || 1, 6);
+    const { text } = await extractText(pdf, { mergePages: true });
+    const joined = Array.isArray(text) ? text.slice(0, maxPages).join("\n\n") : String(text || "");
+    return joined.trim();
+  } catch (err) {
+    console.warn("COA unpdf extract failed:", err instanceof Error ? err.message : err);
+    return "";
+  }
+}
+
+/** Node pdfjs fallback when unpdf / pdf-parse fail. */
 async function extractPdfTextWithPdfjs(bytes: Buffer): Promise<string> {
   try {
     const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
@@ -318,23 +339,30 @@ async function extractPdfTextWithPdfjs(bytes: Buffer): Promise<string> {
 }
 
 async function extractPdfPlainTextBytes(bytes: Buffer): Promise<string> {
-  let text = "";
+  const viaUnpdf = await extractPdfTextWithUnpdf(bytes);
+  if (viaUnpdf.length >= 80) return viaUnpdf;
+
+  let viaParse = "";
   try {
     const { PDFParse } = await import("pdf-parse");
     const parser = new PDFParse({ data: bytes });
     try {
       const parsed = await parser.getText();
-      text = parsed.text || "";
+      viaParse = (parsed.text || "").trim();
     } finally {
       await parser.destroy?.();
     }
   } catch (err) {
     console.warn("COA pdf-parse failed:", err instanceof Error ? err.message : err);
   }
-  if (text.trim().length >= 80) return text.trim();
+  if (viaParse.length >= 80) return viaParse;
+
   const viaPdfjs = await extractPdfTextWithPdfjs(bytes);
-  if (viaPdfjs.trim().length >= 80) return viaPdfjs.trim();
-  return (text || viaPdfjs || "").trim();
+  if (viaPdfjs.length >= 80) return viaPdfjs;
+
+  // Return the longest partial — never invent text; callers decide scan fallback.
+  const candidates = [viaUnpdf, viaParse, viaPdfjs].sort((a, b) => b.length - a.length);
+  return (candidates[0] || "").trim();
 }
 
 /** Default COA OCR: PDF text always; Node Tesseract only on local/dev (not Vercel). */
