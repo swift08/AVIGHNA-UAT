@@ -78,7 +78,7 @@ import {
   ProductCategoryCharts,
 } from "./analytics-charts";
 import { companies, money as moneyFormat, type CompanyId } from "@/lib/workspace-data";
-import { SYSTEM_USERS, type RoleType } from "@/lib/auth-service";
+import { type RoleType } from "@/lib/auth-service";
 import { uploadDocument } from "@/lib/documents-service";
 import { scopeForDriver } from "@/lib/driver-scope";
 import { isFieldApp } from "@/lib/field-app";
@@ -891,26 +891,16 @@ export function ModuleWorkspace({
 
   useEffect(() => {
     if (currentUser?.role !== "super_admin" && currentUser?.role !== "supervisor") return;
-    const seedDrivers = SYSTEM_USERS.filter((user) => user.role === "logistics").map((user) => ({
-      name: user.name,
-      phone: user.phone || "",
-    }));
-    setDriverChoices((current) => {
-      const names = new Set(current.map((item) => item.name));
-      return [...current, ...seedDrivers.filter((item) => !names.has(item.name))];
-    });
     listStaffLogins()
       .then((res) => {
         if (!res.ok) return;
         const activeCount = res.users.filter((u) => u.status === "Active").length;
         setActiveUsersCount(activeCount > 0 ? activeCount : 1);
-        const extras = res.users
-          .filter((user) => user.role === "logistics" && user.status === "Active")
-          .map((user) => ({ name: user.name, phone: user.phone }));
-        setDriverChoices((current) => {
-          const names = new Set(current.map((item) => item.name));
-          return [...current, ...extras.filter((item) => !names.has(item.name))];
-        });
+        setDriverChoices(
+          res.users
+            .filter((user) => user.role === "logistics" && user.status === "Active")
+            .map((user) => ({ name: user.name, phone: user.phone })),
+        );
       })
       .catch(() => {});
   }, [currentUser?.role]);
