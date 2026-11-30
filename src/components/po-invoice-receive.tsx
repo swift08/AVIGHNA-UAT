@@ -1,5 +1,5 @@
 ﻿import { useMemo, useState, type FormEvent } from "react";
-import { Loader2 } from "lucide-react";
+import { Loader2, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -11,13 +11,24 @@ import {
 } from "@/components/ui/sheet";
 import {
   emptyCoaExtraction,
+  extractCustomerPoFields,
+  extractInvoiceAmountFromText,
+  extractPurchaseInvoiceRefs,
   fieldStatus,
+  finalizeCoaExtraction,
+  mergeCoaExtractions,
   normalizeDateValue,
   parseQuantityNumber,
   resolvedReceiveQuantity,
   type CoaExtraction,
   type CoaField,
 } from "@/lib/coa-ocr";
+import {
+  extractCoaInBrowser,
+  guessCoaMimeType,
+  isCoaImageFile,
+} from "@/lib/coa-client-ocr";
+import { extractCoaDocument } from "@/lib/coa-service";
 import { patchPurchaseOrderDocumentMeta } from "@/lib/po-documents";
 import {
   poPaymentRemaining,
@@ -32,6 +43,17 @@ import {
 import type { RoleType } from "@/lib/auth-service";
 
 type PaySettlement = "fully" | "partial" | "unpaid";
+
+function fileToBase64(file: File) {
+  return file.arrayBuffer().then((buffer) => {
+    const bytes = new Uint8Array(buffer);
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(binary);
+  });
+}
 
 function statusClass(status: ReturnType<typeof fieldStatus>) {
   if (status === "ok") return "border-emerald-500/40 bg-emerald-500/5";
@@ -86,6 +108,7 @@ export function PoInvoiceReceiveSheet({
   po,
   open,
   onOpenChange,
+  actorRole,
   actorName,
   allowAnyStatus,
   onReceived,
@@ -98,12 +121,16 @@ export function PoInvoiceReceiveSheet({
   allowAnyStatus?: boolean;
   onReceived: () => void;
 }) {
-  const [stage, setStage] = useState<"idle" | "review" | "saving" | "payment">("idle");
+  const [stage, setStage] = useState<
+    "idle" | "processing" | "review" | "saving" | "payment"
+  >("idle");
   const [extraction, setExtraction] = useState<CoaExtraction>(emptyCoaExtraction());
   const [receiveQty, setReceiveQty] = useState("");
   const [invoiceAmount, setInvoiceAmount] = useState("");
   const [notes, setNotes] = useState("");
   const [error, setError] = useState("");
+  const [ocrWarning, setOcrWarning] = useState<string | null>(null);
+  const [ocrFileName, setOcrFileName] = useState<string | null>(null);
   const [receivedPo, setReceivedPo] = useState<DBPurchaseOrder | null>(null);
   const [receivedThisTime, setReceivedThisTime] = useState(0);
   const [payAmount, setPayAmount] = useState("");
@@ -136,6 +163,8 @@ export function PoInvoiceReceiveSheet({
     setInvoiceAmount("");
     setNotes("");
     setError("");
+    setOcrWarning(null);
+    setOcrFileName(null);
     setReceivedPo(null);
     setReceivedThisTime(0);
     setPayAmount("");
@@ -151,17 +180,174 @@ export function PoInvoiceReceiveSheet({
     onOpenChange(next);
   };
 
-  const startManualReceive = () => {
-    if (!po) return;
+  const seedFromPo = (): CoaExtraction => {
     const next = emptyCoaExtraction();
+    if (!po) return next;
     next.productName = { value: po.product_name, confidence: 0.95 };
     next.supplierName = { value: po.supplier_name, confidence: 0.95 };
     next.unit = { value: po.unit, confidence: 0.95 };
-    setExtraction(next);
+    return next;
+  };
+
+  const startManualReceive = () => {
+    if (!po) return;
+    setExtraction(seedFromPo());
     setReceiveQty(String(remaining || ""));
     setInvoiceAmount(poTotal > 0 ? String(poTotal) : "");
+    setOcrWarning(null);
+    setOcrFileName(null);
     setError("");
     setStage("review");
+  };
+
+  const applyOcrToReceive = (sourceText: string, base: CoaExtraction) => {
+    if (!po) return;
+    let next = finalizeCoaExtraction(base, sourceText);
+    const refs = extractPurchaseInvoiceRefs(sourceText);
+    const poFields = extractCustomerPoFields(sourceText);
+    const amountField = extractInvoiceAmountFromText(sourceText);
+
+    if (refs.invoiceNumber.value && !next.invoiceNumber.value) {
+      next.invoiceNumber = refs.invoiceNumber;
+    }
+    if (refs.ewayBillNumber.value && !next.ewayBillNumber.value) {
+      next.ewayBillNumber = refs.ewayBillNumber;
+    }
+    if (refs.invoiceDate.value && !next.invoiceDate.value) {
+      next.invoiceDate = {
+        value: normalizeDateValue(refs.invoiceDate.value) || refs.invoiceDate.value,
+        confidence: refs.invoiceDate.confidence,
+      };
+    }
+    if (poFields.poDate.value && !next.invoiceDate.value) {
+      next.invoiceDate = {
+        value: normalizeDateValue(poFields.poDate.value) || poFields.poDate.value,
+        confidence: poFields.poDate.confidence,
+      };
+    }
+    if (poFields.productName.value && !next.productName.value) {
+      next.productName = poFields.productName;
+    }
+    if (poFields.quantity.value && !next.dispatchQuantity.value) {
+      next.dispatchQuantity = poFields.quantity;
+    }
+    if (amountField.value) {
+      next.invoiceAmount = amountField;
+    } else if (poFields.rate.value && poFields.quantity.value) {
+      const q = parseQuantityNumber(poFields.quantity.value);
+      const r = parseQuantityNumber(poFields.rate.value);
+      if (q > 0 && r > 0) {
+        next.invoiceAmount = {
+          value: String(Math.round(q * r * 100) / 100),
+          confidence: 0.6,
+        };
+      }
+    }
+
+    // Prefer PO catalog product / supplier when OCR is vague.
+    if (!next.productName.value?.trim()) {
+      next.productName = { value: po.product_name, confidence: 0.9 };
+    }
+    if (!next.supplierName.value?.trim()) {
+      next.supplierName = { value: po.supplier_name, confidence: 0.9 };
+    }
+    if (!next.unit.value?.trim()) {
+      next.unit = { value: po.unit, confidence: 0.9 };
+    }
+
+    next = finalizeCoaExtraction(next, sourceText);
+    setExtraction(next);
+
+    const resolved = resolvedReceiveQuantity(next);
+    let qty =
+      resolved.quantity > 0
+        ? resolved.quantity
+        : parseQuantityNumber(poFields.quantity.value);
+    if (qty > 0) {
+      qty = Math.min(qty, remaining || qty);
+      setReceiveQty(String(qty));
+    } else {
+      setReceiveQty(remaining > 0 ? String(remaining) : "");
+    }
+
+    const amount = parseQuantityNumber(next.invoiceAmount.value);
+    if (amount > 0) setInvoiceAmount(String(amount));
+    else if (poTotal > 0) setInvoiceAmount(String(poTotal));
+    else setInvoiceAmount("");
+
+    const missing: string[] = [];
+    if (!next.invoiceNumber.value) missing.push("invoice no.");
+    if (!next.invoiceDate.value) missing.push("invoice date");
+    if (!(qty > 0)) missing.push("quantity");
+    if (!(amount > 0) && !(poTotal > 0)) missing.push("amount");
+    setOcrWarning(
+      missing.length
+        ? `Could not auto-fill: ${missing.join(", ")}. Edit those fields, then confirm.`
+        : null,
+    );
+  };
+
+  const startOcrReceive = async (file: File) => {
+    if (!po) return;
+    setStage("processing");
+    setError("");
+    setOcrWarning(null);
+    setOcrFileName(file.name);
+    setExtraction(seedFromPo());
+
+    try {
+      const encoded = await fileToBase64(file);
+      const mimeType = guessCoaMimeType(file);
+      let ocrText = "";
+      let browserExtraction: CoaExtraction | null = null;
+      let browserError: string | undefined;
+
+      if (isCoaImageFile(file)) {
+        const browser = await extractCoaInBrowser(file);
+        ocrText = browser.text || "";
+        browserError = browser.error;
+        if (browser.engine === "browser") browserExtraction = browser.extraction;
+      }
+
+      let next = browserExtraction;
+      let sourceText = ocrText;
+      if (actorRole) {
+        const res = await extractCoaDocument({
+          data: {
+            actorRole,
+            fileName: file.name,
+            mimeType,
+            base64: encoded,
+            companyId: po.company_id || "asian",
+            ...(ocrText.trim() ? { ocrText } : {}),
+          },
+        });
+        if (res.ok) {
+          next = next ? mergeCoaExtractions(next, res.extraction) : res.extraction;
+          if (res.text?.trim() && res.text.length > sourceText.length) {
+            sourceText = res.text;
+          }
+        } else if (!sourceText.trim()) {
+          setOcrWarning(
+            browserError ||
+              res.error ||
+              "Could not auto-read this invoice. Enter details manually, then confirm.",
+          );
+        }
+      } else if (!sourceText.trim()) {
+        setOcrWarning("Sign in to auto-read the invoice, or enter details manually.");
+      }
+
+      applyOcrToReceive(sourceText, next || seedFromPo());
+      setStage("review");
+      toast.message("Review extracted invoice details — confirm if correct.");
+    } catch (err) {
+      setOcrWarning(err instanceof Error ? err.message : "Could not read invoice.");
+      setExtraction(seedFromPo());
+      setReceiveQty(remaining > 0 ? String(remaining) : "");
+      setInvoiceAmount(poTotal > 0 ? String(poTotal) : "");
+      setStage("review");
+    }
   };
 
   const updateField = (key: keyof CoaExtraction, next: CoaField) => {
@@ -347,7 +533,9 @@ export function PoInvoiceReceiveSheet({
           <SheetDescription>
             {stage === "payment"
               ? `Stock is updated. Record how much was paid to ${paymentPo?.supplier_name || "the supplier"} for this invoice, and the payment type.`
-              : `Enter quantity and invoice details to update stock for PO #${po?.id}. Upload PO / purchase invoice PDFs in Documents — not here.`}
+              : stage === "processing"
+                ? `Reading supplier invoice for PO #${po?.id}…`
+                : `Upload the supplier invoice (PDF or photo) to auto-fill qty and invoice details for PO #${po?.id}, then confirm.`}
           </SheetDescription>
         </SheetHeader>
 
@@ -387,23 +575,55 @@ export function PoInvoiceReceiveSheet({
             {stage === "idle" ? (
               <div className="space-y-3">
                 <p className="rounded-md border border-border bg-muted/30 px-3 py-2 text-[11px] text-muted-foreground">
-                  Upload the purchase order or supplier invoice PDF in{" "}
-                  <strong className="text-foreground">Documents</strong>. Use this step only to
-                  record how much stock arrived against this PO.
+                  Upload the <strong className="text-foreground">supplier invoice</strong> (PDF or
+                  photo). OCR fills quantity, invoice no., date, e-Way bill, and amount — you can
+                  edit before confirming stock.
                 </p>
+                <label className="flex h-11 cursor-pointer items-center justify-center gap-2 rounded-md border border-border bg-primary px-3 text-xs font-semibold text-primary-foreground hover:bg-primary/90">
+                  <Upload className="size-3.5" />
+                  Upload invoice &amp; read with OCR
+                  <input
+                    type="file"
+                    accept="application/pdf,image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = "";
+                      if (file) void startOcrReceive(file);
+                    }}
+                  />
+                </label>
                 <Button
                   type="button"
                   size="sm"
-                  className="h-9 gap-1.5 text-xs font-semibold"
+                  variant="outline"
+                  className="h-9 w-full gap-1.5 text-xs font-semibold"
                   onClick={startManualReceive}
                 >
-                  Enter receive details
+                  Enter details manually
                 </Button>
               </div>
             ) : null}
 
+            {stage === "processing" ? (
+              <p className="flex items-center gap-2 text-xs text-muted-foreground">
+                <Loader2 className="size-3.5 animate-spin" />
+                Reading {ocrFileName || "invoice"}…
+              </p>
+            ) : null}
+
             {(stage === "review" || stage === "saving") && (
               <>
+                {ocrFileName && (
+                  <p className="text-[11px] text-muted-foreground">
+                    File: <strong className="text-foreground">{ocrFileName}</strong>
+                  </p>
+                )}
+                {ocrWarning && (
+                  <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300">
+                    {ocrWarning}
+                  </p>
+                )}
                 <div className="grid gap-2 sm:grid-cols-2">
                   <FieldInput
                     label="Product name"
@@ -551,7 +771,7 @@ export function PoInvoiceReceiveSheet({
                       reset();
                     }}
                   >
-                    No — re-upload
+                    No — upload again
                   </Button>
                   <Button
                     type="button"
