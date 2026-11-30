@@ -44,6 +44,7 @@ import {
   type DBPurchaseOrder,
   type DBVehicle,
 } from "@/lib/erp-service";
+import { listStaffLogins } from "@/lib/login-admin";
 
 /** Resolve who owns/created an order from notes, owner, or assigned_to. */
 export function getOrderManager(order: Order | DBOrder | null | undefined): string {
@@ -104,8 +105,22 @@ export function OrderDetail({
   const [assignDriverName, setAssignDriverName] = useState("");
   const [assignDriverPhone, setAssignDriverPhone] = useState("");
   const [vehiclesList, setVehiclesList] = useState<DBVehicle[]>([]);
+  const [driverChoices, setDriverChoices] = useState<{ name: string; phone: string }[]>([]);
   const [assignLoading, setAssignLoading] = useState(false);
   const [assignError, setAssignError] = useState<string | null>(null);
+
+  useEffect(() => {
+    listStaffLogins()
+      .then((res) => {
+        if (!res.ok) return;
+        setDriverChoices(
+          res.users
+            .filter((user) => user.role === "logistics" && user.status === "Active")
+            .map((user) => ({ name: user.name, phone: user.phone })),
+        );
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (order) {
@@ -282,6 +297,13 @@ export function OrderDetail({
 
   const handleSaveTransport = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (
+      selectedTransportMode === "Logistics / Assigned Vehicle" &&
+      (!assignPlateNumber.trim() || !assignDriverName.trim())
+    ) {
+      setAssignError("Select a company vehicle and a Logistics / Driver login.");
+      return;
+    }
     setAssignLoading(true);
     setAssignError(null);
     try {
@@ -898,17 +920,7 @@ export function OrderDetail({
                   <select
                     className="w-full text-xs rounded-md border border-border bg-background px-3 py-2 text-foreground"
                     value={assignPlateNumber}
-                    onChange={(e) => {
-                      const plate = e.target.value;
-                      setAssignPlateNumber(plate);
-                      const matched = vehiclesList.find((v) => v.plate_number === plate);
-                      if (matched?.assigned_driver_name) {
-                        setAssignDriverName(matched.assigned_driver_name);
-                      }
-                      if (matched?.assigned_driver_phone) {
-                        setAssignDriverPhone(matched.assigned_driver_phone);
-                      }
-                    }}
+                    onChange={(e) => setAssignPlateNumber(e.target.value)}
                   >
                     <option value="">-- Choose Company Vehicle --</option>
                     {vehiclesList.map((v) => {
@@ -928,15 +940,39 @@ export function OrderDetail({
                 </div>
 
                 <div>
-                  <label className="text-[11px] font-medium text-foreground block mb-1">
-                    Driver Name
+                  <label className="text-[11px] font-semibold text-foreground block mb-1">
+                    Logistics / Driver login *
                   </label>
-                  <input
-                    className="w-full text-xs rounded-md border border-border bg-background px-3 py-1.5"
-                    placeholder="e.g. Ramesh Kumar"
-                    value={assignDriverName}
-                    onChange={(e) => setAssignDriverName(e.target.value)}
-                  />
+                  <select
+                    className="w-full text-xs rounded-md border border-border bg-background px-3 py-2 text-foreground"
+                    value={
+                      driverChoices.some((d) => d.name === assignDriverName) ? assignDriverName : ""
+                    }
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setAssignDriverName(value);
+                      const match = driverChoices.find((d) => d.name === value);
+                      setAssignDriverPhone(match?.phone || "");
+                    }}
+                    required
+                  >
+                    <option value="">-- Select driver --</option>
+                    {driverChoices.length === 0 ? (
+                      <option value="" disabled>
+                        No Active Logistics / Driver logins — create one in Team logins
+                      </option>
+                    ) : (
+                      driverChoices.map((driver) => (
+                        <option key={driver.name} value={driver.name}>
+                          {driver.name}
+                          {driver.phone ? ` · ${driver.phone}` : ""}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                  <p className="text-[10px] text-muted-foreground mt-1">
+                    Pick an Active Logistics / Driver account. The order shows on that login’s desk.
+                  </p>
                 </div>
 
                 <div>
@@ -945,9 +981,10 @@ export function OrderDetail({
                   </label>
                   <input
                     className="w-full text-xs rounded-md border border-border bg-background px-3 py-1.5"
-                    placeholder="e.g. 9876543210"
+                    placeholder="Filled from the driver login"
                     value={assignDriverPhone}
                     onChange={(e) => setAssignDriverPhone(e.target.value)}
+                    readOnly={driverChoices.some((d) => d.name === assignDriverName)}
                   />
                 </div>
               </div>
@@ -967,7 +1004,8 @@ export function OrderDetail({
                 className="font-semibold"
                 disabled={
                   assignLoading ||
-                  (selectedTransportMode === "Logistics / Assigned Vehicle" && !assignPlateNumber)
+                  (selectedTransportMode === "Logistics / Assigned Vehicle" &&
+                    (!assignPlateNumber || !assignDriverName))
                 }
                 onClick={handleSaveTransport}
               >
@@ -1059,6 +1097,20 @@ export function OrderTable({
   const [createDriverName, setCreateDriverName] = useState("");
   const [createDriverPhone, setCreateDriverPhone] = useState("");
   const [vehiclesList, setVehiclesList] = useState<DBVehicle[]>([]);
+  const [driverChoices, setDriverChoices] = useState<{ name: string; phone: string }[]>([]);
+
+  useEffect(() => {
+    listStaffLogins()
+      .then((res) => {
+        if (!res.ok) return;
+        setDriverChoices(
+          res.users
+            .filter((user) => user.role === "logistics" && user.status === "Active")
+            .map((user) => ({ name: user.name, phone: user.phone })),
+        );
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     // Detect customer prefill from query params, sessionStorage, or props
@@ -1929,17 +1981,7 @@ export function OrderTable({
                     <select
                       className="w-full text-xs rounded border border-border bg-background px-2.5 py-1.5 text-foreground"
                       value={createVehiclePlate}
-                      onChange={(e) => {
-                        const plate = e.target.value;
-                        setCreateVehiclePlate(plate);
-                        const matched = vehiclesList.find((v) => v.plate_number === plate);
-                        if (matched?.assigned_driver_name) {
-                          setCreateDriverName(matched.assigned_driver_name);
-                        }
-                        if (matched?.assigned_driver_phone) {
-                          setCreateDriverPhone(matched.assigned_driver_phone);
-                        }
-                      }}
+                      onChange={(e) => setCreateVehiclePlate(e.target.value)}
                     >
                       <option value="">-- Assign Vehicle Later (Supervisor / Admin) --</option>
                       {vehiclesList.map((v) => {
@@ -1961,24 +2003,41 @@ export function OrderTable({
                   <div className="grid grid-cols-2 gap-2">
                     <div>
                       <label className="text-[10px] font-medium text-foreground block mb-0.5">
-                        Driver Name (Optional)
+                        Logistics / Driver (Optional)
                       </label>
-                      <input
-                        className="w-full text-xs rounded border border-border bg-background px-2.5 py-1"
-                        placeholder="e.g. Ramesh Kumar"
-                        value={createDriverName}
-                        onChange={(e) => setCreateDriverName(e.target.value)}
-                      />
+                      <select
+                        className="w-full text-xs rounded border border-border bg-background px-2.5 py-1.5 text-foreground"
+                        value={
+                          driverChoices.some((d) => d.name === createDriverName)
+                            ? createDriverName
+                            : ""
+                        }
+                        onChange={(e) => {
+                          const value = e.target.value;
+                          setCreateDriverName(value);
+                          const match = driverChoices.find((d) => d.name === value);
+                          setCreateDriverPhone(match?.phone || "");
+                        }}
+                      >
+                        <option value="">-- Select later --</option>
+                        {driverChoices.map((driver) => (
+                          <option key={driver.name} value={driver.name}>
+                            {driver.name}
+                            {driver.phone ? ` · ${driver.phone}` : ""}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                     <div>
                       <label className="text-[10px] font-medium text-foreground block mb-0.5">
-                        Driver Phone (Optional)
+                        Driver Phone
                       </label>
                       <input
                         className="w-full text-xs rounded border border-border bg-background px-2.5 py-1"
-                        placeholder="e.g. 9876543210"
+                        placeholder="From driver login"
                         value={createDriverPhone}
                         onChange={(e) => setCreateDriverPhone(e.target.value)}
+                        readOnly={driverChoices.some((d) => d.name === createDriverName)}
                       />
                     </div>
                   </div>
