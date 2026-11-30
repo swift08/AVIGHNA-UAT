@@ -25,6 +25,8 @@ import {
 } from "@/lib/coa-client-ocr";
 import { extractCoaDocument } from "@/lib/coa-service";
 import { savePurchaseOrderDocument, patchPurchaseOrderDocumentMeta } from "@/lib/po-documents";
+import { uploadDocument } from "@/lib/documents-service";
+import type { CompanyId } from "@/lib/workspace-data";
 import {
   poPaymentRemaining,
   poPaymentStatus,
@@ -358,6 +360,21 @@ export function PoInvoiceReceiveSheet({
       };
       if (file) {
         await savePurchaseOrderDocument(po.id, file, invoiceMeta);
+        void uploadDocument({
+          file,
+          title: `Purchase Invoice ${invoiceNo || po.id} — ${po.supplier_name}`,
+          category: "purchase_invoice",
+          companyId: po.company_id as CompanyId,
+          notes: [
+            `PO #${po.id}`,
+            batchNumber ? `Batch ${batchNumber}` : "",
+            ewayNo ? `e-Way Bill ${ewayNo}` : "",
+          ]
+            .filter(Boolean)
+            .join(" · "),
+          uploadedBy: actorName,
+          uploadedByRole: actorRole || "supervisor",
+        }).catch(console.warn);
       } else {
         patchPurchaseOrderDocumentMeta(po.id, invoiceMeta);
       }
@@ -392,13 +409,16 @@ export function PoInvoiceReceiveSheet({
         invoiceAmount: amountNum > 0 ? amountNum : undefined,
       });
 
+      if (result.batchError) {
+        toast.warning("Stock updated, but the batch was not saved", {
+          description: `${result.batchError} Add the batch from Inventory before selling this stock.`,
+        });
+      }
+
       const updatedPo = {
         ...result.po,
         paid_amount: Number(result.po.paid_amount ?? po.paid_amount) || 0,
-        total_amount:
-          amountNum > 0
-            ? amountNum
-            : Number(result.po.total_amount ?? po.total_amount) || 0,
+        total_amount: Number(result.po.total_amount ?? po.total_amount) || 0,
       };
       setReceivedPo(updatedPo);
       setReceivedThisTime(result.receivedThisTime);
@@ -1003,8 +1023,9 @@ export function SupplierPaymentSheet({
   onSaved: () => void;
 }) {
   const [amount, setAmount] = useState("");
-  const [method, setMethod] = useState<SupplierPaymentMethod>("Bank Transfer");
+  const [method, setMethod] = useState<SupplierPaymentMethod>("Online");
   const [reference, setReference] = useState("");
+  const [paidTo, setPaidTo] = useState("");
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -1025,8 +1046,9 @@ export function SupplierPaymentSheet({
 
   const reset = () => {
     setAmount("");
-    setMethod("Bank Transfer");
+    setMethod("Online");
     setReference("");
+    setPaidTo("");
     setNotes("");
     setSaving(false);
     setError("");
@@ -1064,6 +1086,16 @@ export function SupplierPaymentSheet({
       toast.error("Partial amount must be less than remaining payable.");
       return;
     }
+    if (method === "Online" && !reference.trim()) {
+      setError("Enter UTR number for Online payment.");
+      toast.error("UTR number is required for Online payment.");
+      return;
+    }
+    if (method === "Cash" && !paidTo.trim()) {
+      setError("Enter who received the cash payment.");
+      toast.error("Paid to whom is required for Cash payment.");
+      return;
+    }
     setSaving(true);
     setError("");
     try {
@@ -1072,7 +1104,8 @@ export function SupplierPaymentSheet({
         companyId: po.company_id,
         amount: payAmt,
         paymentMethod: method,
-        referenceNumber: reference.trim() || undefined,
+        referenceNumber: method === "Cash" ? undefined : reference.trim() || undefined,
+        paidTo: method === "Cash" ? paidTo.trim() : undefined,
         notes: [
           settlement === "fully" ? "Fully paid" : "Partially paid",
           notes.trim(),
@@ -1179,7 +1212,7 @@ export function SupplierPaymentSheet({
                   />
                 </label>
                 <label className="drawer-field">
-                  Payment type <span className="text-destructive">*</span>
+                  Mode of payment <span className="text-destructive">*</span>
                   <select
                     value={method}
                     onChange={(e) => setMethod(e.target.value as SupplierPaymentMethod)}
@@ -1191,14 +1224,27 @@ export function SupplierPaymentSheet({
                     ))}
                   </select>
                 </label>
-                <label className="drawer-field">
-                  Reference / UTR (optional)
-                  <input
-                    value={reference}
-                    onChange={(e) => setReference(e.target.value)}
-                    placeholder="Transaction ID / cheque no."
-                  />
-                </label>
+                {method === "Cash" ? (
+                  <label className="drawer-field">
+                    Paid to whom <span className="text-destructive">*</span>
+                    <input
+                      required
+                      value={paidTo}
+                      onChange={(e) => setPaidTo(e.target.value)}
+                      placeholder="Person / representative name"
+                    />
+                  </label>
+                ) : (
+                  <label className="drawer-field">
+                    UTR / Reference {method === "Online" && <span className="text-destructive">*</span>}
+                    <input
+                      required={method === "Online"}
+                      value={reference}
+                      onChange={(e) => setReference(e.target.value)}
+                      placeholder="Enter UTR / Transaction ID"
+                    />
+                  </label>
+                )}
                 <label className="drawer-field">
                   Notes (optional)
                   <input value={notes} onChange={(e) => setNotes(e.target.value)} />

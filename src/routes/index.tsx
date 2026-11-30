@@ -591,7 +591,7 @@ function Overview() {
         </div>
 
         <div className="kpi-grid">
-          <div className="kpi">
+          <Link to="/orders" className="kpi kpi-link">
             <div className="flex items-center justify-between gap-2 min-w-0">
               <p className="text-xs font-semibold text-muted-foreground truncate">
                 Pending orders
@@ -600,8 +600,8 @@ function Overview() {
             </div>
             <p className="kpi-value">{pendingOrdersToday.length}</p>
             <span className="trend">Needs action today</span>
-          </div>
-          <div className="kpi">
+          </Link>
+          <Link to="/orders" className="kpi kpi-link">
             <div className="flex items-center justify-between gap-2 min-w-0">
               <p className="text-xs font-semibold text-muted-foreground truncate">
                 Awaiting approval
@@ -610,8 +610,8 @@ function Overview() {
             </div>
             <p className="kpi-value">{approvalsWaitingCount}</p>
             <span className="trend">Approve or procure</span>
-          </div>
-          <div className="kpi">
+          </Link>
+          <Link to="/logistics" className="kpi kpi-link">
             <div className="flex items-center justify-between gap-2 min-w-0">
               <p className="text-xs font-semibold text-muted-foreground truncate">
                 Ready to dispatch
@@ -620,8 +620,8 @@ function Overview() {
             </div>
             <p className="kpi-value">{pendingDispatchCount}</p>
             <span className="trend">Waiting for vehicle</span>
-          </div>
-          <div className="kpi">
+          </Link>
+          <Link to="/purchases" className="kpi kpi-link">
             <div className="flex items-center justify-between gap-2 min-w-0">
               <p className="text-xs font-semibold text-muted-foreground truncate">
                 Inbound today
@@ -630,8 +630,8 @@ function Overview() {
             </div>
             <p className="kpi-value">{inboundExpectedToday.length}</p>
             <span className="trend">{openInboundPoCount} open PO receipts</span>
-          </div>
-          <div className="kpi">
+          </Link>
+          <Link to="/inventory" search={{ stock: "reorder" }} className="kpi kpi-link">
             <div className="flex items-center justify-between gap-2 min-w-0">
               <p className="text-xs font-semibold text-muted-foreground truncate">
                 Going out of stock
@@ -640,8 +640,8 @@ function Overview() {
             </div>
             <p className="kpi-value">{lowStockCount}</p>
             <span className="trend">At or below reorder</span>
-          </div>
-          <div className="kpi">
+          </Link>
+          <Link to="/accounts" className="kpi kpi-link">
             <div className="flex items-center justify-between gap-2 min-w-0">
               <p className="text-xs font-semibold text-muted-foreground truncate">
                 Pending payments
@@ -650,9 +650,9 @@ function Overview() {
             </div>
             <p className="kpi-value">{pendingPaymentInvoices.length}</p>
             <span className="trend">Customer invoices due</span>
-          </div>
+          </Link>
           {canSeeAmounts && (
-            <div className="kpi">
+            <Link to="/accounts" className="kpi kpi-link">
               <div className="flex items-center justify-between gap-2 min-w-0">
                 <p className="text-xs font-semibold text-muted-foreground truncate">
                   Receivables
@@ -661,10 +661,10 @@ function Overview() {
               </div>
               <p className="kpi-value">{money(outstandingAmount)}</p>
               <span className="trend">Awaiting collection</span>
-            </div>
+            </Link>
           )}
           {canSeeAmounts && (
-            <div className="kpi">
+            <Link to="/purchases" className="kpi kpi-link">
               <div className="flex items-center justify-between gap-2 min-w-0">
                 <p className="text-xs font-semibold text-muted-foreground truncate">
                   Supplier payable
@@ -673,7 +673,7 @@ function Overview() {
               </div>
               <p className="kpi-value">{money(supplierPayableAmount)}</p>
               <span className="trend">{supplierPayablesDue.length} invoices to pay</span>
-            </div>
+            </Link>
           )}
         </div>
 
@@ -985,12 +985,6 @@ function Overview() {
             </div>
           )}
         </section>
-
-        <div className="mt-[22px]">
-          <section className="panel">
-            <TaskWorkspace compact />
-          </section>
-        </div>
 
         <footer className="mt-6 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
           <span className="flex items-center gap-2">

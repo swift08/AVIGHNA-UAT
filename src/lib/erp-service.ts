@@ -54,6 +54,17 @@ export interface DBOrder {
   assigned_driver?: string | undefined;
   assigned_driver_phone?: string | undefined;
   created_at: string;
+  order_source?: "verbal" | "customer_po" | undefined;
+  customer_po_number?: string | null | undefined;
+  customer_po_date?: string | null | undefined;
+  customer_po_document_id?: string | null | undefined;
+  proforma_required?: boolean | undefined;
+  proforma_status?: "Not required" | "Pending" | "Sent" | "Paid" | undefined;
+  proforma_utr?: string | null | undefined;
+  proforma_received_date?: string | null | undefined;
+  batch_id?: string | null | undefined;
+  batch_number?: string | null | undefined;
+  stock_deducted?: boolean | undefined;
 }
 
 export interface DBProduct {
@@ -220,6 +231,7 @@ export interface DBPurchaseOrder {
 }
 
 export type SupplierPaymentMethod =
+  | "Online"
   | "Cash"
   | "PhonePe"
   | "Google Pay"
@@ -228,6 +240,7 @@ export type SupplierPaymentMethod =
   | "Cheque";
 
 export const SUPPLIER_PAYMENT_METHODS: SupplierPaymentMethod[] = [
+  "Online",
   "Cash",
   "PhonePe",
   "Google Pay",
@@ -244,6 +257,7 @@ export interface DBSupplierPayment {
   amount: number;
   payment_method: SupplierPaymentMethod | string;
   reference_number?: string | null;
+  paid_to?: string | null;
   paid_date?: string | null;
   notes?: string | null;
   recorded_by?: string | null;
@@ -542,12 +556,13 @@ export async function createOrder(payload: {
       customerId = found?.[0]?.id;
     }
 
-    // Super Admin creates → skip Pending approval (they are the approver).
+    // Only orders priced below the catalog selling price (bar) need Super Admin approval.
+    // All other in-stock orders are auto-approved so they go straight to invoicing.
     const initialStatus = shortage
       ? "Procuring"
-      : creatorIsSuperAdmin
-        ? "Approved"
-        : "Pending approval";
+      : isPriceOverride && !creatorIsSuperAdmin
+        ? "Pending approval"
+        : "Approved";
     const finalUnit = payload.unit || "Bags";
     const itemsSummary = formatOrderItemsSummary(
       payload.productName,
@@ -891,7 +906,8 @@ export function outboundOrderedQuantity(
   const codeKey = product.code.trim().toLowerCase();
   let total = 0;
   for (const order of orders) {
-    if (!orderCountsTowardOutbound(order.status)) continue;
+    // Once an invoice has deducted stock from on_hand, it no longer counts as outbound.
+    if (!orderCountsTowardOutbound(order.status) || order.stock_deducted) continue;
     if (
       product.company_id !== "all" &&
       order.company_id !== "all" &&
@@ -987,6 +1003,9 @@ export async function generateInvoice(
     invoiceId?: string;
     dueDate?: string;
     notes?: string;
+    placeOfSupply?: "Intra-state" | "Inter-state";
+    ewayBillNo?: string;
+    batchId?: string;
   },
 ) {
   const actor = await requirePermission("invoices.generate");
@@ -996,6 +1015,51 @@ export async function generateInvoice(
       `Cannot generate invoice for Order #${order.id} with status "${order.status}". Order must be approved first.`,
     );
   }
+
+  // Fresh row: proforma gate, customer PO reference, stock flag.
+  const { data: freshOrder } = await supabase
+    .from("orders")
+    .select("*")
+    .eq("id", order.id)
+    .maybeSingle();
+  const row = (freshOrder as DBOrder | null) || order;
+  if (row.proforma_required && row.proforma_status !== "Paid") {
+    throw new Error(
+      `Order #${order.id} needs a proforma invoice. Send it and record the customer's payment (UTR + date) before raising the sales invoice.`,
+    );
+  }
+
+  // Batch mapping + stock deduction (only when a batch is chosen).
+  const qtyLine = parseOrderItemsSummary(row.items_summary);
+  type BatchRef = { id: string; product_id: string; quantity: number; batch_number: string };
+  let batchToDeduct = null as BatchRef | null;
+  if (customDetails?.batchId) {
+    if (!qtyLine) {
+      throw new Error(`Cannot read the quantity for Order #${order.id}; stock was not deducted.`);
+    }
+    const { data: batch, error: batchErr } = await supabase
+      .from("product_batches")
+      .select("id, product_id, quantity, batch_number")
+      .eq("id", customDetails.batchId)
+      .single();
+    if (batchErr || !batch) throw new Error("Selected batch was not found.");
+    if (Number(batch.quantity) < qtyLine.quantity) {
+      throw new Error(
+        `Batch ${batch.batch_number} has only ${batch.quantity} available, but Order #${order.id} needs ${qtyLine.quantity}.`,
+      );
+    }
+    batchToDeduct = batch as BatchRef;
+  }
+
+  const gstTotal = Number(row.tax) || 0;
+  const orderTotal = Number(order.total_amount) || 0;
+  const taxableValue = Math.max(0, orderTotal - gstTotal);
+  const placeOfSupply = customDetails?.placeOfSupply || "Intra-state";
+  const cgst = placeOfSupply === "Intra-state" ? Math.round((gstTotal / 2) * 100) / 100 : 0;
+  const sgst = placeOfSupply === "Intra-state" ? Math.round((gstTotal - cgst) * 100) / 100 : 0;
+  const igst = placeOfSupply === "Inter-state" ? gstTotal : 0;
+  const ewayRequired = orderTotal > 50000;
+
   const invoiceId = customDetails?.invoiceId?.trim() || `INV-${order.id.replace("ORD-", "")}`;
   let customerId = order.customer_id;
   let creditDays = 30;
@@ -1030,17 +1094,56 @@ export async function generateInvoice(
     order_id: order.id,
     customer_id: customerId,
     customer_name: order.customer_name,
+    customer_po_number: row.customer_po_number || null,
     amount: order.total_amount,
     paid_amount: 0,
     remaining_amount: order.total_amount,
     due_date: finalDueDate,
     status: "Generated",
+    place_of_supply: placeOfSupply,
+    taxable_value: taxableValue,
+    cgst,
+    sgst,
+    igst,
+    eway_bill_required: ewayRequired,
+    eway_bill_no: customDetails?.ewayBillNo?.trim() || null,
   });
 
   if (error) throw error;
 
+  if (batchToDeduct && qtyLine) {
+    const { data: prod } = await supabase
+      .from("products")
+      .select("id, on_hand")
+      .eq("id", batchToDeduct.product_id)
+      .single();
+    const newBatchQty = Number(batchToDeduct.quantity) - qtyLine.quantity;
+    await supabase
+      .from("product_batches")
+      .update({ quantity: newBatchQty, updated_at: new Date().toISOString() })
+      .eq("id", batchToDeduct.id);
+    if (prod) {
+      await supabase
+        .from("products")
+        .update({ on_hand: Math.max(0, Number(prod.on_hand) - qtyLine.quantity) })
+        .eq("id", prod.id);
+    }
+  }
+
   // Order is now ready for dispatch
-  await supabase.from("orders").update({ status: "Ready to dispatch" }).eq("id", order.id);
+  await supabase
+    .from("orders")
+    .update({
+      status: "Ready to dispatch",
+      ...(batchToDeduct
+        ? {
+            batch_id: batchToDeduct.id,
+            batch_number: batchToDeduct.batch_number,
+            stock_deducted: true,
+          }
+        : {}),
+    })
+    .eq("id", order.id);
 
   await logAudit({
     userName: generatorName,
@@ -1061,6 +1164,115 @@ export async function generateInvoice(
   }).catch(console.warn);
 
   return invoiceId;
+}
+
+export interface DBBatchOption {
+  id: string;
+  batch_number: string;
+  quantity: number;
+  unit: string;
+  expiry_date?: string | null;
+}
+
+/** Batches with stock for the product on an order (picked at invoice time). */
+export async function fetchBatchOptionsForOrder(
+  order: Pick<DBOrder, "items_summary" | "company_id">,
+): Promise<{ productName: string; batches: DBBatchOption[] }> {
+  const line = parseOrderItemsSummary(order.items_summary);
+  if (!line) return { productName: "", batches: [] };
+  let productQuery = supabase
+    .from("products")
+    .select("id")
+    .ilike("name", line.productName)
+    .limit(1);
+  if (order.company_id && order.company_id !== "all") {
+    productQuery = productQuery.or(`company_id.eq.${order.company_id},company_id.eq.all`);
+  }
+  const { data: prod } = await productQuery.maybeSingle();
+  if (!prod?.id) return { productName: line.productName, batches: [] };
+  const { data, error } = await supabase
+    .from("product_batches")
+    .select("id, batch_number, quantity, unit, expiry_date")
+    .eq("product_id", prod.id)
+    .gt("quantity", 0)
+    .order("expiry_date", { ascending: true, nullsFirst: false });
+  if (error) return { productName: line.productName, batches: [] };
+  return { productName: line.productName, batches: (data || []) as DBBatchOption[] };
+}
+
+/** Optional proforma: Pending → Sent → Paid (customer UTR + date). */
+export async function updateProformaStatus(
+  orderId: string,
+  action: { type: "sent" } | { type: "paid"; utr: string; receivedDate: string },
+  actorName: string,
+): Promise<void> {
+  await requirePermission("invoices.generate");
+  if (action.type === "sent") {
+    const { error } = await supabase
+      .from("orders")
+      .update({ proforma_status: "Sent", proforma_sent_at: new Date().toISOString() })
+      .eq("id", orderId);
+    if (error) throw error;
+    await logAudit({
+      userName: actorName,
+      module: "orders",
+      action: "proforma_sent",
+      recordId: orderId,
+      description: `${actorName} sent proforma invoice for Order #${orderId}`,
+    });
+    return;
+  }
+  if (!action.utr.trim()) throw new Error("Enter the UTR number for the proforma payment.");
+  if (!action.receivedDate) throw new Error("Enter the date the amount was received.");
+  const { error } = await supabase
+    .from("orders")
+    .update({
+      proforma_status: "Paid",
+      proforma_utr: action.utr.trim(),
+      proforma_received_date: action.receivedDate,
+    })
+    .eq("id", orderId);
+  if (error) throw error;
+  await logAudit({
+    userName: actorName,
+    module: "orders",
+    action: "proforma_paid",
+    recordId: orderId,
+    description: `${actorName} recorded proforma payment for Order #${orderId} (UTR ${action.utr.trim()}, ${action.receivedDate})`,
+  });
+}
+
+/** Customer PO or verbal order: source, PO reference, and whether a proforma is needed. */
+export async function saveOrderSalesDetails(
+  orderId: string,
+  details: {
+    source: "verbal" | "customer_po";
+    customerPoNumber?: string | undefined;
+    customerPoDate?: string | undefined;
+    customerPoDocumentId?: string | undefined;
+    proformaRequired: boolean;
+  },
+  actorName: string,
+): Promise<void> {
+  const { error } = await supabase
+    .from("orders")
+    .update({
+      order_source: details.source,
+      customer_po_number: details.customerPoNumber?.trim() || null,
+      customer_po_date: details.customerPoDate || null,
+      customer_po_document_id: details.customerPoDocumentId || null,
+      proforma_required: details.proformaRequired,
+      proforma_status: details.proformaRequired ? "Pending" : "Not required",
+    })
+    .eq("id", orderId);
+  if (error) throw error;
+  await logAudit({
+    userName: actorName,
+    module: "orders",
+    action: "sales_details_saved",
+    recordId: orderId,
+    description: `${actorName} saved ${details.source === "customer_po" ? `Customer PO ${details.customerPoNumber || ""}` : "verbal order"} details for Order #${orderId}${details.proformaRequired ? " (proforma required)" : ""}`,
+  });
 }
 
 export async function fetchInvoices(companyId: CompanyId): Promise<DBInvoice[]> {
@@ -2016,6 +2228,8 @@ export async function receivePurchaseGoods(
   remaining: number;
   batchId?: string;
   batchNumber?: string;
+  /** Stock was received, but the batch record could not be saved. */
+  batchError?: string;
 }> {
   const { data: existing, error: fetchError } = await supabase
     .from("purchase_orders")
@@ -2064,6 +2278,18 @@ export async function receivePurchaseGoods(
   const newReceived = previouslyReceived + receivedThisTime;
   const remaining = Math.max(0, Number(po.quantity) - newReceived);
 
+  // Payable rule: the first invoice replaces the PO placeholder total;
+  // each later partial invoice adds its amount, so every invoice is billed once.
+  const invoiceAmt = options?.invoiceAmount;
+  const hasInvoiceAmount =
+    invoiceAmt !== undefined && Number.isFinite(invoiceAmt) && (invoiceAmt as number) > 0;
+  const priorInvoiceBilled = (parsePoNotes(po.notes).invoiceAmount || 0) > 0;
+  const nextTotal = hasInvoiceAmount
+    ? priorInvoiceBilled
+      ? Number(po.total_amount) + (invoiceAmt as number)
+      : (invoiceAmt as number)
+    : undefined;
+
   const supplierBatch = options?.batchNumber?.trim();
   const usedBatchPreview =
     supplierBatch || `PO-${poId}-R${Date.now().toString().slice(-6)}`;
@@ -2090,11 +2316,7 @@ export async function receivePurchaseGoods(
       // Trigger flips to Received when fully received; keep In transit for partials
       status: remaining > 0 ? "In transit" : "Received",
       notes: nextNotes,
-      ...(options?.invoiceAmount !== undefined &&
-      Number.isFinite(options.invoiceAmount) &&
-      options.invoiceAmount > 0
-        ? { total_amount: options.invoiceAmount }
-        : {}),
+      ...(nextTotal !== undefined ? { total_amount: nextTotal } : {}),
     })
     .eq("id", poId)
     .select()
@@ -2104,6 +2326,7 @@ export async function receivePurchaseGoods(
 
   let batchId: string | undefined;
   let usedBatchNumber: string | undefined;
+  let batchError: string | undefined;
   if (productId && receivedThisTime > 0) {
     try {
       const batchNumber = usedBatchPreview;
@@ -2132,9 +2355,12 @@ export async function receivePurchaseGoods(
         })
         .select("id")
         .maybeSingle();
-      if (!batchErr && batch?.id) batchId = String(batch.id);
-    } catch {
-      // Batch tagging is best-effort; stock already updated by trigger
+      if (batchErr) batchError = batchErr.message;
+      else if (batch?.id) batchId = String(batch.id);
+      else batchError = "Batch record was not saved.";
+    } catch (err) {
+      // Stock is already updated by the trigger; report the batch failure to the caller.
+      batchError = err instanceof Error ? err.message : "Batch record was not saved.";
     }
   }
 
@@ -2151,6 +2377,7 @@ export async function receivePurchaseGoods(
     po: updated as DBPurchaseOrder,
     receivedThisTime,
     remaining,
+    ...(batchError ? { batchError } : {}),
     ...(batchId ? { batchId } : {}),
     ...(usedBatchNumber ? { batchNumber: usedBatchNumber } : {}),
   };
@@ -2182,6 +2409,7 @@ export async function recordSupplierPayment(payload: {
   amount: number;
   paymentMethod: SupplierPaymentMethod;
   referenceNumber?: string;
+  paidTo?: string;
   notes?: string;
   paidDate?: string;
   recordedByName: string;
@@ -2213,21 +2441,42 @@ export async function recordSupplierPayment(payload: {
     );
   }
 
-  const { data: payment, error: payErr } = await supabase
+  const paidTo = payload.paidTo?.trim() || null;
+  const baseRow = {
+    company_id: payload.companyId || po.company_id,
+    purchase_order_id: po.id,
+    supplier_name: po.supplier_name,
+    amount,
+    payment_method: payload.paymentMethod,
+    reference_number: payload.referenceNumber?.trim() || null,
+    paid_date: payload.paidDate || new Date().toISOString().slice(0, 10),
+    notes: payload.notes?.trim() || null,
+    recorded_by: payload.recordedByName,
+  };
+
+  const insertRow: Record<string, unknown> = paidTo ? { ...baseRow, paid_to: paidTo } : baseRow;
+  let { data: payment, error: payErr } = await supabase
     .from("supplier_payments")
-    .insert({
-      company_id: payload.companyId || po.company_id,
-      purchase_order_id: po.id,
-      supplier_name: po.supplier_name,
-      amount,
-      payment_method: payload.paymentMethod,
-      reference_number: payload.referenceNumber?.trim() || null,
-      paid_date: payload.paidDate || new Date().toISOString().slice(0, 10),
-      notes: payload.notes?.trim() || null,
-      recorded_by: payload.recordedByName,
-    })
+    .insert(insertRow)
     .select()
     .single();
+
+  if (payErr && columnMissing(payErr)) {
+    const fallbackNotes = [paidTo ? `Paid to: ${paidTo}` : "", baseRow.notes || ""]
+      .filter(Boolean)
+      .join(" · ");
+    const retry = await supabase
+      .from("supplier_payments")
+      .insert({
+        ...baseRow,
+        payment_method: payload.paymentMethod === "Online" ? "Bank Transfer" : payload.paymentMethod,
+        notes: fallbackNotes || null,
+      })
+      .select()
+      .single();
+    payment = retry.data;
+    payErr = retry.error;
+  }
 
   if (payErr) {
     const missing = /schema cache|does not exist|Could not find the table/i.test(payErr.message);
@@ -3141,23 +3390,17 @@ export async function recordPayment(payload: {
   companyId: string;
   customerId?: string | undefined;
   amount: number;
-  paymentMethod: "Bank Transfer" | "Cheque" | "Cash" | "UPI";
+  paymentMethod: "Online" | "Cash" | "Bank Transfer" | "Cheque" | "UPI";
   referenceNumber?: string | undefined;
+  paidTo?: string | undefined;
   notes?: string | undefined;
   recordedByName: string;
 }) {
   await requirePermission("payments.record");
-  const { error: payErr } = await supabase.from("payments").insert({
-    company_id: payload.companyId,
-    invoice_id: payload.invoiceId,
-    customer_id: payload.customerId,
-    amount: payload.amount,
-    payment_method: payload.paymentMethod,
-    reference_number: payload.referenceNumber,
-    notes: payload.notes,
-  });
-
-  if (payErr) throw payErr;
+  const amount = Number(payload.amount);
+  if (!(amount > 0)) {
+    throw new Error("Payment amount must be greater than zero.");
+  }
 
   const { data: inv, error: invErr } = await supabase
     .from("invoices")
@@ -3166,7 +3409,52 @@ export async function recordPayment(payload: {
     .single();
 
   if (!invErr && inv) {
-    const newPaid = Number(inv.paid_amount || 0) + payload.amount;
+    const remainingBefore = Math.max(
+      0,
+      Number(inv.amount || 0) - Number(inv.paid_amount || 0),
+    );
+    if (remainingBefore <= 0 && Number(inv.amount || 0) > 0) {
+      throw new Error(`Invoice #${payload.invoiceId} is already fully paid.`);
+    }
+    if (Number(inv.amount || 0) > 0 && amount > remainingBefore + 1e-9) {
+      throw new Error(
+        `Cannot record ₹${amount.toLocaleString("en-IN")}. Only ₹${remainingBefore.toLocaleString("en-IN")} remaining on Invoice #${payload.invoiceId}.`,
+      );
+    }
+  }
+
+  const paidTo = payload.paidTo?.trim() || undefined;
+  const baseRow = {
+    company_id: payload.companyId,
+    invoice_id: payload.invoiceId,
+    customer_id: payload.customerId,
+    amount,
+    payment_method: payload.paymentMethod,
+    reference_number: payload.referenceNumber,
+    notes: payload.notes,
+  };
+
+  const insertRow: Record<string, unknown> = paidTo ? { ...baseRow, paid_to: paidTo } : baseRow;
+  let { error: payErr } = await supabase
+    .from("payments")
+    .insert(insertRow);
+
+  if (payErr && columnMissing(payErr)) {
+    const fallbackNotes = [paidTo ? `Paid to: ${paidTo}` : "", payload.notes || ""]
+      .filter(Boolean)
+      .join(" · ");
+    const retry = await supabase.from("payments").insert({
+      ...baseRow,
+      payment_method: payload.paymentMethod === "Online" ? "Bank Transfer" : payload.paymentMethod,
+      notes: fallbackNotes || undefined,
+    });
+    payErr = retry.error;
+  }
+
+  if (payErr) throw payErr;
+
+  if (!invErr && inv) {
+    const newPaid = Number(inv.paid_amount || 0) + amount;
     const newRemaining = Math.max(0, Number(inv.amount || 0) - newPaid);
     const newStatus = newRemaining <= 0 ? "Paid" : "Partially Paid";
     await supabase
@@ -3185,12 +3473,12 @@ export async function recordPayment(payload: {
     module: "finance",
     action: "payment_recorded",
     recordId: payload.invoiceId,
-    description: `${payload.recordedByName} recorded payment of ₹${payload.amount.toLocaleString("en-IN")} via ${payload.paymentMethod} for Invoice #${payload.invoiceId}`,
+    description: `${payload.recordedByName} recorded payment of ₹${amount.toLocaleString("en-IN")} via ${payload.paymentMethod}${paidTo ? ` (paid to ${paidTo})` : ""} for Invoice #${payload.invoiceId}`,
   });
 
   createNotification({
     title: "Payment Received",
-    message: `Received ₹${payload.amount.toLocaleString("en-IN")} (${payload.paymentMethod}) for Invoice #${payload.invoiceId}.`,
+    message: `Received ₹${amount.toLocaleString("en-IN")} (${payload.paymentMethod}) for Invoice #${payload.invoiceId}.`,
     type: "info",
     company_id: payload.companyId,
     reference_type: "invoice",
@@ -3206,6 +3494,7 @@ export interface DBPayment {
   amount: number;
   payment_method: string;
   reference_number?: string;
+  paid_to?: string;
   notes?: string;
   created_at?: string;
 }

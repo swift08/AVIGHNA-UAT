@@ -7,7 +7,8 @@ export type DocumentCategory =
   | "coa"
   | "purchase_order"
   | "purchase_invoice"
-  | "sales_invoice";
+  | "sales_invoice"
+  | "customer_po";
 
 export interface DocumentCategoryMeta {
   id: DocumentCategory;
@@ -42,6 +43,14 @@ export const DOCUMENT_CATEGORIES: DocumentCategoryMeta[] = [
     label: "Purchase Invoices",
     shortLabel: "Purchase Invoice",
     description: "Supplier purchase invoices uploaded by Supervisor (stock intake).",
+    viewRoles: ["super_admin", "supervisor", "accounts"],
+    uploadRoles: ["supervisor", "accounts", "super_admin"],
+  },
+  {
+    id: "customer_po",
+    label: "Customer Purchase Orders",
+    shortLabel: "Customer PO",
+    description: "Purchase orders received from customers (PDF) uploaded by Supervisor.",
     viewRoles: ["super_admin", "supervisor", "accounts"],
     uploadRoles: ["supervisor", "accounts", "super_admin"],
   },

@@ -54,6 +54,7 @@ import { Navigate, useNavigate, useRouterState } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { SearchableSelect } from "@/components/ui/searchable-select";
+import { SalesCustomerReceivables } from "@/components/sales-customer-receivables";
 import {
   Sheet,
   SheetContent,
@@ -75,7 +76,8 @@ import {
   ProductCategoryCharts,
 } from "./analytics-charts";
 import { companies, money as moneyFormat, type CompanyId } from "@/lib/workspace-data";
-import { SYSTEM_USERS } from "@/lib/auth-service";
+import { SYSTEM_USERS, type RoleType } from "@/lib/auth-service";
+import { uploadDocument } from "@/lib/documents-service";
 import { scopeForDriver } from "@/lib/driver-scope";
 import { isFieldApp } from "@/lib/field-app";
 import { openMapsAt, parseMapCoords } from "@/lib/maps";
@@ -170,6 +172,10 @@ import {
   availableFromStock,
   parsePurchaseReference,
   parseOrderItemsSummary,
+  fetchBatchOptionsForOrder,
+  updateProformaStatus,
+  saveOrderSalesDetails,
+  type DBBatchOption,
   type DBOrder,
   type DBProduct,
   type DBLead,
@@ -232,10 +238,10 @@ export function ModuleWorkspace({
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("All statuses");
   const [tab, setTab] = useState("Overview");
-  // Payment collectors (sales) can see due/collection amounts on Accounts only.
+  // Payment collectors (sales) can see due/collection amounts on Accounts & Customers.
   const canViewAmounts =
     hasPermission("finance.view_amounts") ||
-    (module === "accounts" && hasPermission("payments.record"));
+    ((module === "accounts" || module === "customers") && hasPermission("payments.record"));
   const money = (value: number) => (canViewAmounts ? moneyFormat(value) : "—");
   const canGenerateInvoices = hasPermission("invoices.generate");
   const isSalesCollector =
@@ -412,6 +418,9 @@ export function ModuleWorkspace({
 
   // Customer modal state (All 11 user fields)
   const [custModal, setCustModal] = useState(false);
+  const [custSearch, setCustSearch] = useState("");
+  const [custCompanyFilter, setCustCompanyFilter] = useState("all");
+  const [custStatusFilter, setCustStatusFilter] = useState<"all" | "Active" | "Inactive">("all");
 
   useEffect(() => {
     if (module !== "customers" || !hasPermission("customers.manage")) return;
@@ -486,7 +495,19 @@ export function ModuleWorkspace({
   const [inventorySearch, setInventorySearch] = useState("");
   const [inventoryStockFilter, setInventoryStockFilter] = useState<
     "in_stock" | "all" | "low" | "reorder" | "out"
-  >("in_stock");
+  >(() => {
+    const q = routerSearch.stock;
+    if (q === "all" || q === "low" || q === "reorder" || q === "out" || q === "in_stock") {
+      return q;
+    }
+    return "in_stock";
+  });
+  useEffect(() => {
+    const q = routerSearch.stock;
+    if (q === "all" || q === "low" || q === "reorder" || q === "out" || q === "in_stock") {
+      setInventoryStockFilter(q);
+    }
+  }, [routerSearch.stock]);
   const [selectedInventoryProduct, setSelectedInventoryProduct] = useState<DBProduct | null>(null);
 
   // Product modal state
@@ -677,10 +698,13 @@ export function ModuleWorkspace({
     null,
   );
   const [payAmount, setPayAmount] = useState("");
-  const [payMethod, setPayMethod] = useState<"Bank Transfer" | "Cheque" | "Cash" | "UPI">(
-    "Bank Transfer",
+  const [paySettlement, setPaySettlement] = useState<"full" | "partial">("full");
+  const [payMethod, setPayMethod] = useState<"Online" | "Cash" | "Bank Transfer" | "Cheque" | "UPI">(
+    "Online",
   );
-  const [payRef, setPayRef] = useState("TXN-98231");
+  const [payDate, setPayDate] = useState(() => new Date().toISOString().split("T")[0] || "");
+  const [payRef, setPayRef] = useState("");
+  const [payPaidTo, setPayPaidTo] = useState("");
 
   // Fleet management state
   const [dbVehicles, setDbVehicles] = useState<DBVehicle[]>([]);
@@ -742,6 +766,29 @@ export function ModuleWorkspace({
   const [customDueDate, setCustomDueDate] = useState("");
   const [customBillNotes, setCustomBillNotes] = useState("");
   const [raisingInvoice, setRaisingInvoice] = useState(false);
+  const [raisePlaceOfSupply, setRaisePlaceOfSupply] = useState<"Intra-state" | "Inter-state">(
+    "Intra-state",
+  );
+  const [raiseBatchOptions, setRaiseBatchOptions] = useState<DBBatchOption[]>([]);
+  const [raiseBatchId, setRaiseBatchId] = useState("");
+  const [raiseEwayNo, setRaiseEwayNo] = useState("");
+
+  // Customers → Orders & Customer POs
+  const [poSheetOpen, setPoSheetOpen] = useState(false);
+  const [poSource, setPoSource] = useState<"customer_po" | "verbal">("customer_po");
+  const [poCustomerId, setPoCustomerId] = useState("");
+  const [poNumber, setPoNumber] = useState("");
+  const [poDate, setPoDate] = useState("");
+  const [poPdfFile, setPoPdfFile] = useState<File | null>(null);
+  const [custProductId, setCustProductId] = useState("");
+  const [poQty, setPoQty] = useState("");
+  const [poRate, setPoRate] = useState("");
+  const [poGstRate, setPoGstRate] = useState<"18" | "5">("18");
+  const [poNeedsProforma, setPoNeedsProforma] = useState(false);
+  const [poSaving, setPoSaving] = useState(false);
+  const [proformaActionOrder, setProformaActionOrder] = useState<DBOrder | null>(null);
+  const [proformaUtr, setProformaUtr] = useState("");
+  const [proformaDate, setProformaDate] = useState(() => new Date().toISOString().split("T")[0] || "");
 
   const reloadData = useCallback(() => {
     setLoading(true);
@@ -2602,28 +2649,65 @@ export function ModuleWorkspace({
   const handleRecordPaymentSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedInvoiceForPayment) return;
-    const amount = parseFloat(payAmount);
-    const requiredError =
-      !Number.isFinite(amount) || amount <= 0
-        ? "Amount to record is required (must be greater than 0)."
-        : null;
-    if (requiredError) {
-      toast.error("Required fields missing", { description: requiredError });
+    const remaining = Number(selectedInvoiceForPayment.remaining_amount) || 0;
+    const amount = paySettlement === "full" && remaining > 0 ? remaining : parseFloat(payAmount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      toast.error("Required fields missing", {
+        description: "Amount to record is required (must be greater than 0).",
+      });
       return;
     }
-    await recordPayment({
-      invoiceId: selectedInvoiceForPayment.id,
-      companyId: selectedInvoiceForPayment.company_id,
-      customerId: selectedInvoiceForPayment.customer_id,
-      amount,
-      paymentMethod: payMethod,
-      referenceNumber: payRef,
-      recordedByName: "Suresh Rao (Accounts)",
-    });
-    setPaymentModal(false);
-    setSelectedInvoiceForPayment(null);
-    setPayAmount("");
-    reloadData();
+    if (remaining > 0 && amount > remaining + 1e-9) {
+      toast.error("Amount exceeds remaining balance", {
+        description: `Only ${money(remaining)} is remaining on Invoice #${selectedInvoiceForPayment.id}.`,
+      });
+      return;
+    }
+    const isOnline = payMethod === "Online" || payMethod === "Bank Transfer" || payMethod === "UPI";
+    if (isOnline && !payRef.trim()) {
+      toast.error("UTR number required", {
+        description: "Enter the UTR / transaction reference for online payments.",
+      });
+      return;
+    }
+    if (payMethod === "Cash" && !payPaidTo.trim()) {
+      toast.error("Paid to whom required", {
+        description: "Enter who received the cash payment.",
+      });
+      return;
+    }
+    const refParts = [
+      isOnline || payMethod === "Cheque" ? payRef.trim() : "",
+      payDate ? `Date: ${payDate}` : "",
+    ].filter(Boolean);
+    try {
+      await recordPayment({
+        invoiceId: selectedInvoiceForPayment.id,
+        companyId: selectedInvoiceForPayment.company_id,
+        customerId: selectedInvoiceForPayment.customer_id,
+        amount,
+        paymentMethod: payMethod,
+        referenceNumber: refParts.join(" · "),
+        paidTo: payMethod === "Cash" ? payPaidTo.trim() : undefined,
+        notes: paySettlement === "full" ? "Full payment" : "Partial payment",
+        recordedByName: currentUser?.name || "Supervisor",
+      });
+      toast.success("Payment recorded", {
+        description: `${money(amount)} recorded for Invoice #${selectedInvoiceForPayment.id}.`,
+      });
+      setPaymentModal(false);
+      setSelectedInvoiceForPayment(null);
+      setPayAmount("");
+      setPayRef("");
+      setPayPaidTo("");
+      setPaySettlement("full");
+      setPayDate(new Date().toISOString().split("T")[0] || "");
+      reloadData();
+    } catch (err) {
+      toast.error("Could not record payment", {
+        description: err instanceof Error ? err.message : "Failed to save payment.",
+      });
+    }
   };
 
   const totalCollectedRevenue = dbInvoices.reduce(
@@ -2948,7 +3032,7 @@ export function ModuleWorkspace({
   const requiredModulePerm = modulePermissions[module];
   const isModuleAllowed =
     module === "administration"
-      ? isSuperAdmin || isSupervisor || hasPermission("admin.manage")
+      ? isSuperAdmin
       : module === "analytics"
         ? (isSuperAdmin || currentUser?.role === "accounts" || isSupervisor) &&
           hasPermission("analytics.view")
@@ -3464,24 +3548,48 @@ export function ModuleWorkspace({
     due.setDate(due.getDate() + (Number(cust?.credit_days) || 30));
     setCustomDueDate(due.toISOString().split("T")[0] || "");
     setCustomBillNotes("Sales tax invoice for logistics delivery copy");
+    setRaisePlaceOfSupply("Intra-state");
+    setRaiseEwayNo("");
+    setRaiseBatchId("");
+    setRaiseBatchOptions([]);
     setRaiseInvoiceModal(true);
+    void fetchBatchOptionsForOrder(o).then((res) => {
+      setRaiseBatchOptions(res.batches);
+      if (res.batches.length === 1) setRaiseBatchId(res.batches[0]?.id || "");
+    });
   };
 
   const handleConfirmRaiseInvoice = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedOrderForInvoice) return;
+    if (raiseBatchOptions.length > 0 && !raiseBatchId) {
+      toast.error("Pick a batch", { description: "Select the batch this sale is dispatched from." });
+      return;
+    }
+    const orderTotal = Number(selectedOrderForInvoice.total_amount) || 0;
+    if (orderTotal > 50000 && !raiseEwayNo.trim()) {
+      toast.error("E-way bill number required", {
+        description: "Bills above ₹50,000 need an e-way bill number.",
+      });
+      return;
+    }
     setRaisingInvoice(true);
     try {
       await generateInvoice(selectedOrderForInvoice, currentUser?.name || "Suresh Rao (Accounts)", {
         invoiceId: customInvoiceNumber,
         dueDate: customDueDate,
         notes: customBillNotes,
+        placeOfSupply: raisePlaceOfSupply,
+        ...(raiseBatchId ? { batchId: raiseBatchId } : {}),
+        ...(raiseEwayNo.trim() ? { ewayBillNo: raiseEwayNo.trim() } : {}),
       });
       setRaiseInvoiceModal(false);
       setSelectedOrderForInvoice(null);
       reloadData();
     } catch (err) {
-      console.error(err);
+      toast.error("Could not raise sales invoice", {
+        description: err instanceof Error ? err.message : "Please try again.",
+      });
     } finally {
       setRaisingInvoice(false);
     }
@@ -3635,8 +3743,8 @@ export function ModuleWorkspace({
       )}
 
       {module !== "credit" &&
-      module !== "customers" &&
-      module !== "suppliers" &&
+      !(module === "customers" && (customerId || currentUser?.role === "sales")) &&
+      !(module === "suppliers" && supplierId) &&
       module !== "field-visits" &&
       module !== "leads" &&
       !(module === "inventory" && (isSuperAdmin || isSupervisor)) ? (
@@ -3646,43 +3754,49 @@ export function ModuleWorkspace({
               ? isSuperAdmin
                 ? ["Companies", "Users", "Fleet", "Roles", "Audit"]
                 : ["Team logins"]
-              : module === "accounts"
-                  ? isSalesCollector
-                    ? ["Payments due", "Payment Collections"]
-                    : [
-                        "All sections",
-                        "Ready to invoice",
-                        "Dispatch inbox",
-                        "Issued invoices",
-                        "Payment Collections",
-                      ]
-                  : module === "analytics"
-                    ? isSupervisor
-                      ? ["Floor overview", "Orders", "Inventory", "Logistics"]
-                      : isSuperAdmin
-                        ? [
-                            "Revenue Trends",
-                            "Company Comparison",
-                            "Product Performance",
-                            "Conversion Funnel",
-                          ]
-                        : isAccounts
-                          ? ["Receivables & payables"]
-                          : ["Revenue Trends"]
-                    : module === "leads"
-                      ? []
-                      : ["Overview"]
+              : module === "suppliers"
+                ? ["Supplier Profiles", "Supplier POs"]
+                : module === "customers"
+                  ? ["Customer Profiles", "Orders & Customer POs"]
+                  : module === "accounts"
+                    ? isSalesCollector
+                      ? ["Payments due", "Payment Collections"]
+                      : [
+                          "Receivables",
+                          "Payables",
+                          "Ready to invoice",
+                          "Dispatch inbox",
+                          "Payment Collections",
+                        ]
+                    : module === "analytics"
+                      ? isSupervisor
+                        ? ["Floor overview", "Orders", "Inventory", "Logistics"]
+                        : isSuperAdmin
+                          ? [
+                              "Revenue Trends",
+                              "Company Comparison",
+                              "Product Performance",
+                              "Conversion Funnel",
+                            ]
+                          : isAccounts
+                            ? ["Receivables & payables"]
+                            : ["Revenue Trends"]
+                      : module === "leads"
+                        ? []
+                        : ["Overview"]
             ).map((t) => {
               const isSelected =
                 tab === t ||
                 (module === "administration" &&
                   tab === "Overview" &&
                   t === (isSuperAdmin ? "Companies" : "Team logins")) ||
+                (module === "suppliers" && tab === "Overview" && t === "Supplier Profiles") ||
+                (module === "customers" && tab === "Overview" && t === "Customer Profiles") ||
                 (module === "accounts" &&
                   (tab === "Overview" ||
-                    tab === "Receivables" ||
+                    tab === "All sections" ||
                     tab === "Invoices & Receivables") &&
-                  t === (isSalesCollector ? "Payments due" : "All sections")) ||
+                  t === (isSalesCollector ? "Payments due" : "Receivables")) ||
                 (module === "analytics" &&
                   tab === "Overview" &&
                   t ===
@@ -3809,8 +3923,233 @@ export function ModuleWorkspace({
             />
           </section>
         </>
+      ) : module === "suppliers" && !supplierId && tab === "Supplier POs" ? (
+        <div className="space-y-4">
+          {/* Reuses the Purchases / Supplier POs & Purchase Invoice upload desk */}
+          {(() => {
+            const poRows = dbPOs;
+            return (
+              <section className="panel">
+                <div className="panel-head flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="panel-title">Supplier POs & Purchase Invoices</h2>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      Create Supplier POs, print PDFs, and upload Supplier Purchase Invoices to add stock &amp; batches.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      className="h-8 text-xs font-bold gap-1.5"
+                      onClick={() => navigate({ to: "/purchases" })}
+                    >
+                      <Plus className="size-3.5" />
+                      Create / Manage POs
+                    </Button>
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-border text-[11px] font-bold uppercase tracking-wider text-muted-foreground bg-muted/30">
+                        <th className="py-2.5 px-4">PO #</th>
+                        <th className="py-2.5 px-4">Supplier</th>
+                        <th className="py-2.5 px-4">Product</th>
+                        <th className="py-2.5 px-4">Qty</th>
+                        <th className="py-2.5 px-4">Total</th>
+                        <th className="py-2.5 px-4">Status</th>
+                        <th className="py-2.5 px-4 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border text-xs">
+                      {poRows.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="py-8 text-center text-muted-foreground">
+                            No Supplier POs yet.
+                          </td>
+                        </tr>
+                      ) : (
+                        poRows.map((p) => {
+                          const rem = poPaymentRemaining(p);
+                          return (
+                            <tr key={p.id} className="hover:bg-muted/20">
+                              <td className="py-2.5 px-4 font-mono font-semibold">{p.id}</td>
+                              <td className="py-2.5 px-4 font-medium">{p.supplier_name}</td>
+                              <td className="py-2.5 px-4">{p.product_name}</td>
+                              <td className="py-2.5 px-4">
+                                {Number(p.received_quantity || 0)}/{Number(p.quantity || 0)} {p.unit}
+                              </td>
+                              <td className="py-2.5 px-4 font-semibold">
+                                {money(Number(p.total_amount) || 0)}
+                              </td>
+                              <td className="py-2.5 px-4">
+                                <span className="status">{p.status}</span>
+                              </td>
+                              <td className="py-2.5 px-4 text-right">
+                                <div className="inline-flex items-center gap-1.5">
+                                  {p.status !== "Received" && p.status !== "Rejected" && (
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-7 px-2.5 text-[11px]"
+                                      onClick={() => setReceivePo(p)}
+                                    >
+                                      Upload Invoice
+                                    </Button>
+                                  )}
+                                  {rem > 0 && (
+                                    <Button
+                                      size="sm"
+                                      className="h-7 px-2.5 text-[11px]"
+                                      onClick={() => setSupplierPayPo(p)}
+                                    >
+                                      Pay
+                                    </Button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            );
+          })()}
+        </div>
       ) : module === "suppliers" ? (
         <SuppliersWorkspace supplierId={supplierId} />
+      ) : module === "customers" && !customerId && tab === "Orders & Customer POs" ? (
+        <div className="space-y-4">
+          <div className="rounded-xl border border-dashed border-primary/40 bg-primary/5 p-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="text-sm font-bold text-foreground">Customer POs (PDF) &amp; Verbal Orders</p>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Add a customer&apos;s PO (PDF saved to Documents) or a verbal order. Optional proforma
+                is tracked below; the sales invoice is raised from Accounts.
+              </p>
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-8 text-xs font-bold gap-1.5"
+              onClick={() => setPoSheetOpen(true)}
+            >
+              <Upload className="size-3.5" />
+              New Customer PO / Verbal Order
+            </Button>
+          </div>
+
+          {dbOrders.some((o) => o.proforma_required) && (
+            <section className="panel">
+              <div className="panel-head">
+                <h2 className="panel-title">Proforma invoices (optional)</h2>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Send the proforma, then record the customer&apos;s payment (UTR + date) to unlock the sales
+                  invoice.
+                </p>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-border text-[11px] font-bold uppercase tracking-wider text-muted-foreground bg-muted/30">
+                      <th className="py-2.5 px-4">Order #</th>
+                      <th className="py-2.5 px-4">Customer</th>
+                      <th className="py-2.5 px-4">Proforma</th>
+                      <th className="py-2.5 px-4">UTR / Date</th>
+                      <th className="py-2.5 px-4 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border text-xs">
+                    {dbOrders
+                      .filter((o) => o.proforma_required)
+                      .map((o) => (
+                        <tr key={o.id} className="hover:bg-muted/20">
+                          <td className="py-2.5 px-4 font-mono font-semibold">{o.id}</td>
+                          <td className="py-2.5 px-4">{o.customer_name}</td>
+                          <td className="py-2.5 px-4">
+                            <span className="status">{o.proforma_status || "Pending"}</span>
+                          </td>
+                          <td className="py-2.5 px-4 text-muted-foreground">
+                            {o.proforma_utr ? `${o.proforma_utr} · ${o.proforma_received_date || ""}` : "—"}
+                          </td>
+                          <td className="py-2.5 px-4 text-right">
+                            {o.proforma_status === "Paid" ? (
+                              <span className="text-[11px] font-semibold text-emerald-600">Received</span>
+                            ) : o.proforma_status === "Sent" ? (
+                              <Button
+                                size="sm"
+                                className="h-7 px-2.5 text-[11px]"
+                                onClick={() => {
+                                  setProformaActionOrder(o);
+                                  setProformaUtr("");
+                                  setProformaDate(new Date().toISOString().split("T")[0] || "");
+                                }}
+                              >
+                                Record payment (UTR)
+                              </Button>
+                            ) : (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 px-2.5 text-[11px]"
+                                onClick={async () => {
+                                  try {
+                                    await updateProformaStatus(o.id, { type: "sent" }, currentUser?.name || "Supervisor");
+                                    toast.success("Proforma marked as sent");
+                                    reloadData();
+                                  } catch (err) {
+                                    toast.error("Could not update proforma", {
+                                      description: err instanceof Error ? err.message : "Try again.",
+                                    });
+                                  }
+                                }}
+                              >
+                                Mark sent
+                              </Button>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+          <section className="panel">
+            <OrderTable
+              rows={dbOrders}
+              onRefresh={reloadData}
+              initialCustomerName={routerSearch?.["customer"]}
+              initialCompanyId={routerSearch?.["company"]}
+              initialNotes={routerSearch?.["notes"]}
+              openCreateOnMount={false}
+            />
+          </section>
+        </div>
+      ) : module === "customers" &&
+        !customerId &&
+        currentUser?.role === "sales" &&
+        hasPermission("payments.record") ? (
+        <SalesCustomerReceivables
+          customers={dbCustomers}
+          invoices={companyInvoices}
+          money={money}
+          onAddCustomer={hasPermission("customers.manage") ? () => setCustModal(true) : undefined}
+          onOpenProfile={(c) =>
+            navigate({
+              to: "/customers/$customerId",
+              params: { customerId: c.id || encodeURIComponent(c.name) },
+            })
+          }
+          onCollect={(inv) => {
+            setSelectedInvoiceForPayment(inv);
+            setPayAmount(String(inv.remaining_amount));
+            setPaymentModal(true);
+          }}
+        />
       ) : module === "customers" ? (
         customerId ? (
           loading && !selectedCustomerDetails ? (
@@ -3828,242 +4167,147 @@ export function ModuleWorkspace({
           ) : null
         ) : (
         <div className="customers-page">
-          <div className="customers-toolbar mb-5 flex flex-wrap items-center justify-between gap-3">
-            <span className="customers-toolbar-count text-sm text-muted-foreground">
-              {dbCustomers.length} customer{dbCustomers.length === 1 ? "" : "s"}
-            </span>
-            {hasPermission("customers.manage") && (
-              <Button
-                size="sm"
-                className="customers-toolbar-action h-11 gap-1.5 text-sm font-semibold px-4"
-                onClick={() => setCustModal(true)}
-              >
-                <Plus className="size-4" />
-                Add customer
-              </Button>
-            )}
-          </div>
-          <div className="module-grid customers-grid">
-            {dbCustomers.map((c) => {
-              const matchingLead = dbLeads.find(
-                (l) =>
-                  l.converted_customer_id === c.id ||
-                  (l.business_name && l.business_name.toLowerCase() === c.name.toLowerCase()) ||
-                  (l.contact_person &&
-                    c.contact_person &&
-                    l.contact_person.toLowerCase() === c.contact_person.toLowerCase()),
-              );
-              const cardPhone = c.phone || matchingLead?.phone || "";
-              const cardEmail = c.email || matchingLead?.email || "";
-              const cardAddress = c.address || matchingLead?.city || "";
-              const cardContact = c.contact_person || matchingLead?.contact_person || "—";
-              const billingMatch = cardAddress.match(/Billing:\s*([\s\S]*?)(?=\nShipping:|$)/i);
-              const shippingMatch = cardAddress.match(/Shipping:\s*([\s\S]*?)$/i);
-              const billingText = billingMatch?.[1]?.trim() || "";
-              const shippingText = shippingMatch?.[1]?.trim() || "";
-              const sameAddress =
-                Boolean(billingText && shippingText) &&
-                billingText.toLowerCase() === shippingText.toLowerCase();
-              const plainAddress =
-                !billingText && !shippingText ? cardAddress.trim() : "";
-
-              return (
-                <article
-                  className="module-item customer-card cursor-pointer hover:border-primary/60 hover:shadow-md transition-all group select-none flex flex-col"
-                  key={c.id || c.name}
-                  onClick={() =>
-                    navigate({
-                      to: "/customers/$customerId",
-                      params: { customerId: c.id || encodeURIComponent(c.name) },
-                    })
-                  }
-                  title={`Open full profile for ${c.name}`}
-                >
-                  <div className="customer-card-head">
-                    <span className="avatar customer-card-avatar size-10 text-xs font-bold group-hover:scale-105 transition-transform shrink-0">
-                      {c.initials}
-                    </span>
-                    <div className="customer-card-title min-w-0 flex-1">
-                      <div className="customer-card-title-row flex items-start justify-between gap-2">
-                        <h2 className="customer-card-name font-bold text-base text-foreground group-hover:text-primary transition-colors leading-snug break-words">
-                          {c.name}
-                        </h2>
-                        <span className="status success shrink-0">{c.status}</span>
-                      </div>
-                      <p className="customer-card-company mt-1 text-xs text-muted-foreground font-medium flex items-center gap-1.5 min-w-0">
-                        <Building2 className="size-3 text-primary shrink-0" />
-                        <span className="truncate">
-                          {companies.find((co) => co.id === c.company_id)?.name || "Asian Apex & Co."}
-                        </span>
-                      </p>
-                      {c.id && (
-                        <p
-                          className="customer-card-id mt-1 font-mono text-[10px] text-muted-foreground truncate"
-                          title={c.id}
-                        >
-                          ID {c.id}
-                        </p>
-                      )}
+          {(() => {
+            const q = custSearch.trim().toLowerCase();
+            const filteredCustomers = dbCustomers.filter((c) => {
+              if (company === "all" && custCompanyFilter !== "all" && c.company_id !== custCompanyFilter) {
+                return false;
+              }
+              if (custStatusFilter !== "all" && c.status !== custStatusFilter) {
+                return false;
+              }
+              if (q) {
+                const coName = companies.find((co) => co.id === c.company_id)?.name || "";
+                const hay = `${c.name} ${coName} ${c.phone || ""} ${c.email || ""} ${c.address || ""} ${c.notes || ""}`.toLowerCase();
+                if (!hay.includes(q)) return false;
+              }
+              return true;
+            });
+            const isFiltered = Boolean(q || (company === "all" && custCompanyFilter !== "all") || custStatusFilter !== "all");
+            return (
+              <>
+                <div className="customers-toolbar mb-5 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
+                    <div className="relative flex-1 min-w-[200px] max-w-sm">
+                      <Search className="size-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="search"
+                        value={custSearch}
+                        onChange={(e) => setCustSearch(e.target.value)}
+                        placeholder="Search customers, GSTIN, city..."
+                        className="w-full h-9 pl-9 pr-3 text-sm rounded-md border border-border bg-background text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                      />
                     </div>
-                  </div>
-
-                  <div className="customer-card-details">
-                    <div className="customer-card-row">
-                      <span className="customer-card-label">
-                        <Users className="size-3 text-primary shrink-0" /> Contact
-                      </span>
-                      <span className="customer-card-value">{cardContact}</span>
-                    </div>
-
-                    <div className="customer-card-row">
-                      <span className="customer-card-label">
-                        <Phone className="size-3 text-primary shrink-0" /> Phone
-                      </span>
-                      {cardPhone ? (
-                        <span className="customer-card-value font-mono font-bold">{cardPhone}</span>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openEditCustomer(c);
-                          }}
-                          className="customer-card-value text-[11px] font-semibold text-amber-600 dark:text-amber-400 hover:underline cursor-pointer text-left"
-                        >
-                          + Add Phone
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="customer-card-row">
-                      <span className="customer-card-label">
-                        <Mail className="size-3 text-primary shrink-0" /> Email
-                      </span>
-                      {cardEmail ? (
-                        <span className="customer-card-value" title={cardEmail}>
-                          {cardEmail}
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openEditCustomer(c);
-                          }}
-                          className="customer-card-value text-[11px] font-semibold text-amber-600 dark:text-amber-400 hover:underline cursor-pointer text-left"
-                        >
-                          + Add Email
-                        </button>
-                      )}
-                    </div>
-
-                    {sameAddress || plainAddress ? (
-                      <div className="customer-card-row">
-                        <span className="customer-card-label">
-                          <MapPin className="size-3 text-primary shrink-0" /> Address
-                        </span>
-                        <span
-                          className="customer-card-value"
-                          title={sameAddress ? billingText : plainAddress}
-                        >
-                          {sameAddress ? billingText : plainAddress}
-                        </span>
-                      </div>
-                    ) : billingText || shippingText ? (
-                      <>
-                        {billingText && (
-                          <div className="customer-card-row">
-                            <span className="customer-card-label">
-                              <MapPin className="size-3 text-primary shrink-0" /> Billing
-                            </span>
-                            <span className="customer-card-value" title={billingText}>
-                              {billingText}
-                            </span>
-                          </div>
-                        )}
-                        {shippingText && (
-                          <div className="customer-card-row">
-                            <span className="customer-card-label">
-                              <MapPin className="size-3 text-primary shrink-0" /> Shipping
-                            </span>
-                            <span className="customer-card-value" title={shippingText}>
-                              {shippingText}
-                            </span>
-                          </div>
-                        )}
-                      </>
-                    ) : (
-                      <div className="customer-card-row">
-                        <span className="customer-card-label">
-                          <MapPin className="size-3 text-primary shrink-0" /> Address
-                        </span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openEditCustomer(c);
-                          }}
-                          className="customer-card-value text-[11px] font-semibold text-amber-600 dark:text-amber-400 hover:underline cursor-pointer text-left"
-                        >
-                          + Add Address
-                        </button>
-                      </div>
+                    {company === "all" && (
+                      <select
+                        value={custCompanyFilter}
+                        onChange={(e) => setCustCompanyFilter(e.target.value)}
+                        className="h-9 rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
+                        aria-label="Filter by company"
+                      >
+                        <option value="all">All companies</option>
+                        {companies.map((co) => (
+                          <option key={co.id} value={co.id}>
+                            {co.name}
+                          </option>
+                        ))}
+                      </select>
                     )}
-                  </div>
-
-                  <div className="customer-card-footer">
-                    <span className="customer-card-cta">
-                      <span className="customer-card-cta-full">Open Customer Dossier →</span>
-                      <span className="customer-card-cta-short">Open dossier →</span>
-                    </span>
-                    <div className="customer-card-actions flex items-center gap-1 shrink-0">
+                    <select
+                      value={custStatusFilter}
+                      onChange={(e) => setCustStatusFilter(e.target.value as "all" | "Active" | "Inactive")}
+                      className="h-9 rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
+                      aria-label="Filter by status"
+                    >
+                      <option value="all">All statuses</option>
+                      <option value="Active">Active</option>
+                      <option value="Inactive">Inactive</option>
+                    </select>
+                    {isFiltered && (
                       <Button
-                        size="icon"
+                        size="sm"
                         variant="ghost"
-                        className="size-7 text-muted-foreground hover:text-primary hover:bg-primary/10 cursor-pointer"
-                        title="Edit Customer Details"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          openEditCustomer(c);
+                        className="h-9 text-xs text-muted-foreground"
+                        onClick={() => {
+                          setCustSearch("");
+                          setCustCompanyFilter("all");
+                          setCustStatusFilter("all");
                         }}
                       >
-                        <Pencil className="size-3.5" />
+                        Clear
                       </Button>
-                      {isSuperAdmin && (
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="size-7 text-muted-foreground hover:text-destructive hover:bg-destructive/10 cursor-pointer"
-                          title="Delete Customer (Super Admin)"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setDeleteTarget({
-                              type: "Customer Account",
-                              id: c.id || c.name,
-                              name: c.name,
-                              onDelete: async () => {
-                                await deleteCustomer(c.id || c.name, currentUser?.name);
-                                setDbCustomers((prev) =>
-                                  prev.filter((x) => (x.id || x.name) !== (c.id || c.name)),
-                                );
-                              },
-                            });
-                          }}
-                        >
-                          <Trash2 className="size-3.5" />
-                        </Button>
-                      )}
-                    </div>
+                    )}
                   </div>
-                </article>
-              );
-            })}
-          </div>
-          {dbCustomers.length === 0 && (
-            <p className="customers-empty p-8 text-center text-muted-foreground text-sm">
-              No customer records. Create your first customer or convert a qualified lead.
-            </p>
-          )}
+                  <div className="flex items-center gap-3">
+                    <span className="customers-toolbar-count text-xs text-muted-foreground">
+                      {isFiltered
+                        ? `${filteredCustomers.length} of ${dbCustomers.length} customers`
+                        : `${dbCustomers.length} customer${dbCustomers.length === 1 ? "" : "s"}`}
+                    </span>
+                    {hasPermission("customers.manage") && (
+                      <Button
+                        size="sm"
+                        className="customers-toolbar-action h-9 gap-1.5 text-xs font-semibold px-3.5"
+                        onClick={() => setCustModal(true)}
+                      >
+                        <Plus className="size-4" />
+                        Add customer
+                      </Button>
+                    )}
+                  </div>
+                </div>
+                {dbCustomers.length === 0 ? (
+                  <p className="customers-empty p-8 text-center text-muted-foreground text-sm">
+                    No customer records. Create your first customer or convert a qualified lead.
+                  </p>
+                ) : filteredCustomers.length === 0 ? (
+                  <p className="customers-empty p-8 text-center text-muted-foreground text-sm">
+                    No customers match the current search or filter.
+                  </p>
+                ) : (
+                  <div className="module-grid customers-grid">
+                    {filteredCustomers.map((c) => (
+                      <article
+                        className="module-item customer-card cursor-pointer hover:border-primary/60 hover:shadow-md transition-all group select-none !p-4"
+                        key={c.id || c.name}
+                        onClick={() =>
+                          navigate({
+                            to: "/customers/$customerId",
+                            params: { customerId: c.id || encodeURIComponent(c.name) },
+                          })
+                        }
+                        title={`Open profile for ${c.name}`}
+                      >
+                        <div className="flex items-center gap-3">
+                          <span className="avatar customer-card-avatar size-9 text-xs font-bold group-hover:scale-105 transition-transform shrink-0">
+                            {c.initials}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-start justify-between gap-2">
+                              <h2 className="font-semibold text-sm text-foreground group-hover:text-primary transition-colors leading-snug truncate">
+                                {c.name}
+                              </h2>
+                              <span
+                                className={`status shrink-0 !text-[10px] ${c.status === "Active" ? "success" : ""}`}
+                              >
+                                {c.status}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-xs text-muted-foreground flex items-center gap-1.5 min-w-0">
+                              <Building2 className="size-3 text-primary shrink-0" />
+                              <span className="truncate">
+                                {companies.find((co) => co.id === c.company_id)?.name || "Asian Apex & Co."}
+                              </span>
+                            </p>
+                          </div>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </>
+            );
+          })()}
         </div>
         )
       ) : module === "inventory" ? (
@@ -4137,23 +4381,6 @@ export function ModuleWorkspace({
                     <p className="inv-dash-subtitle">{dominantCategory}</p>
                   </div>
                   <div className="inv-dash-header-actions">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="inv-dash-action-btn h-9 gap-1.5 text-xs font-semibold"
-                      onClick={() => navigate({ to: "/analytics" })}
-                    >
-                      <BarChart3 className="size-3.5" />
-                      Reports
-                    </Button>
-                    <CoaImportButton
-                      actorRole={currentUser?.role}
-                      actorName={currentUser?.name || "User"}
-                      defaultCompanyId={company}
-                      onImported={reloadData}
-                      label="Import COA"
-                      shortLabel="COA"
-                    />
                     {canMutateInventory && (
                       <label className="inline-flex">
                         <input
@@ -4297,7 +4524,6 @@ export function ModuleWorkspace({
                         onClick={() => setInventoryStockFilter(seg.id)}
                       >
                         {seg.label}
-                        <span className="inv-dash-segment-count">{seg.count}</span>
                       </button>
                     ))}
                   </div>
@@ -4344,7 +4570,6 @@ export function ModuleWorkspace({
                           <th scope="col">Product</th>
                           <th scope="col">Category</th>
                           <th scope="col">Price</th>
-                          <th scope="col">Stock</th>
                           <th scope="col">Total</th>
                           <th scope="col">Outbound</th>
                           <th scope="col">Available</th>
@@ -4365,11 +4590,19 @@ export function ModuleWorkspace({
                               className="inv-dash-row"
                               tabIndex={0}
                               aria-label={`Open details for ${p.name}`}
-                              onClick={() => setSelectedInventoryProduct(p)}
+                              onClick={() =>
+                                navigate({
+                                  to: "/inventory/$productId",
+                                  params: { productId: p.id },
+                                })
+                              }
                               onKeyDown={(e) => {
                                 if (e.key === "Enter" || e.key === " ") {
                                   e.preventDefault();
-                                  setSelectedInventoryProduct(p);
+                                  navigate({
+                                    to: "/inventory/$productId",
+                                    params: { productId: p.id },
+                                  });
                                 }
                               }}
                             >
@@ -4409,28 +4642,6 @@ export function ModuleWorkspace({
                                   <span className="text-muted-foreground">—</span>
                                 )}
                               </td>
-                              <td className="inv-dash-col-stock">
-                                <div className="inv-dash-stock">
-                                  <div
-                                    className="inv-dash-stock-track"
-                                    role="progressbar"
-                                    aria-valuemin={0}
-                                    aria-valuemax={stockMax}
-                                    aria-valuenow={Math.max(m.available, 0)}
-                                    aria-label={`${p.name} stock versus reorder`}
-                                  >
-                                    <span
-                                      className={`inv-dash-stock-fill ${
-                                        m.needsReorder ? "is-low" : "is-ok"
-                                      }`}
-                                      style={{ width: `${stockPct}%` }}
-                                    />
-                                  </div>
-                                  <p className="inv-dash-stock-caption">
-                                    {Math.max(m.available, 0)} / {m.reorder} {p.unit}
-                                  </p>
-                                </div>
-                              </td>
                               <td className="inv-dash-num">
                                 <span className="inv-dash-metric">
                                   {m.total}
@@ -4452,6 +4663,22 @@ export function ModuleWorkspace({
                                   {m.available}
                                   <span className="inv-dash-unit">{p.unit}</span>
                                 </span>
+                                <div
+                                  className="inv-dash-stock-track"
+                                  role="progressbar"
+                                  aria-valuemin={0}
+                                  aria-valuemax={stockMax}
+                                  aria-valuenow={Math.max(m.available, 0)}
+                                  aria-label={`${p.name} available stock versus min reorder`}
+                                  title={`Available ${Math.max(m.available, 0)} ${p.unit} · Min reorder ${m.reorder} ${p.unit}`}
+                                >
+                                  <span
+                                    className={`inv-dash-stock-fill ${
+                                      m.needsReorder ? "is-low" : "is-ok"
+                                    }`}
+                                    style={{ width: `${stockPct}%` }}
+                                  />
+                                </div>
                               </td>
                               <td className="inv-dash-num">
                                 <span className="inv-dash-metric">
@@ -4799,9 +5026,201 @@ export function ModuleWorkspace({
             )}
           </div>
 
+          {/* RECEIVABLES (CUSTOMER SALES INVOICES) */}
+          {!isSalesCollector && (tab === "Receivables" || tab === "Overview") && (
+            <section className="panel mb-6">
+              <div className="panel-head flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <div>
+                  <h2 className="panel-title flex items-center gap-2">
+                    <IndianRupee className="size-4 text-emerald-600" />
+                    Receivables (Customer Sales Invoices)
+                  </h2>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Click an invoice to add or verify Full / Partial payment via Online (UTR) or Cash (Paid to whom).
+                  </p>
+                </div>
+                <span className="text-xs font-semibold text-foreground">
+                  Outstanding:{" "}
+                  {money(
+                    companyInvoices.reduce(
+                      (s, i) => s + (Number(i.remaining_amount) || 0),
+                      0,
+                    ),
+                  )}
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-border text-[11px] font-bold uppercase tracking-wider text-muted-foreground bg-muted/30">
+                      <th className="py-2.5 px-4">Invoice #</th>
+                      <th className="py-2.5 px-4">Customer</th>
+                      <th className="py-2.5 px-4">Due Date</th>
+                      <th className="py-2.5 px-4">Total</th>
+                      <th className="py-2.5 px-4">Paid</th>
+                      <th className="py-2.5 px-4">Remaining</th>
+                      <th className="py-2.5 px-4">Status</th>
+                      <th className="py-2.5 px-4 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border text-xs">
+                    {companyInvoices.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="py-8 text-center text-muted-foreground">
+                          No sales invoices in Receivables yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      companyInvoices.map((inv) => {
+                        const rem = Number(inv.remaining_amount) || 0;
+                        return (
+                          <tr key={inv.id} className="hover:bg-muted/20">
+                            <td className="py-2.5 px-4 font-mono font-semibold">{inv.id}</td>
+                            <td className="py-2.5 px-4 font-medium">{inv.customer_name}</td>
+                            <td className="py-2.5 px-4 text-muted-foreground">
+                              {inv.due_date || "—"}
+                            </td>
+                            <td className="py-2.5 px-4 font-semibold">
+                              {money(Number(inv.amount) || 0)}
+                            </td>
+                            <td className="py-2.5 px-4 text-emerald-600 font-medium">
+                              {money(Number(inv.paid_amount) || 0)}
+                            </td>
+                            <td className="py-2.5 px-4 font-bold">
+                              {money(rem)}
+                            </td>
+                            <td className="py-2.5 px-4">
+                              <span className="status">{inv.status}</span>
+                            </td>
+                            <td className="py-2.5 px-4 text-right">
+                              {rem > 0 && inv.status !== "Paid" ? (
+                                <Button
+                                  size="sm"
+                                  className="h-7 px-2.5 text-[11px] bg-emerald-600 hover:bg-emerald-700 text-white"
+                                  onClick={() => {
+                                    setSelectedInvoiceForPayment(inv);
+                                    setPaySettlement("full");
+                                    setPayAmount(String(rem));
+                                    setPayMethod("Online");
+                                    setPayRef("");
+                                    setPayPaidTo("");
+                                    setPaymentModal(true);
+                                  }}
+                                >
+                                  Add / Verify Payment
+                                </Button>
+                              ) : (
+                                <span className="text-[11px] font-semibold text-emerald-600">
+                                  Settled
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+
+          {/* PAYABLES (SUPPLIER POs & PURCHASE INVOICES) */}
+          {!isSalesCollector && tab === "Payables" && (
+            <section className="panel mb-6">
+              <div className="panel-head flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <div>
+                  <h2 className="panel-title flex items-center gap-2">
+                    <IndianRupee className="size-4 text-amber-600" />
+                    Payables (Supplier POs &amp; Purchase Invoices)
+                  </h2>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Supplier POs appear immediately on creation. Record Full / Partial supplier payments via Online (UTR) or Cash (Paid to whom).
+                  </p>
+                </div>
+                <span className="text-xs font-semibold text-foreground">
+                  Total Payable:{" "}
+                  {money(dbPOs.reduce((s, po) => s + poPaymentRemaining(po), 0))}
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-border text-[11px] font-bold uppercase tracking-wider text-muted-foreground bg-muted/30">
+                      <th className="py-2.5 px-4">PO #</th>
+                      <th className="py-2.5 px-4">Supplier</th>
+                      <th className="py-2.5 px-4">Product</th>
+                      <th className="py-2.5 px-4">Invoice Status</th>
+                      <th className="py-2.5 px-4">Total</th>
+                      <th className="py-2.5 px-4">Paid</th>
+                      <th className="py-2.5 px-4">Remaining</th>
+                      <th className="py-2.5 px-4">Payment</th>
+                      <th className="py-2.5 px-4 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border text-xs">
+                    {dbPOs.length === 0 ? (
+                      <tr>
+                        <td colSpan={9} className="py-8 text-center text-muted-foreground">
+                          No supplier payables yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      dbPOs.map((po) => {
+                        const rem = poPaymentRemaining(po);
+                        const payStat = poPaymentStatus(po);
+                        const invoiceReceived =
+                          po.status === "Received" || Number(po.received_quantity || 0) > 0;
+                        return (
+                          <tr key={po.id} className="hover:bg-muted/20">
+                            <td className="py-2.5 px-4 font-mono font-semibold">{po.id}</td>
+                            <td className="py-2.5 px-4 font-medium">{po.supplier_name}</td>
+                            <td className="py-2.5 px-4">{po.product_name}</td>
+                            <td className="py-2.5 px-4">
+                              <span className="status">
+                                {invoiceReceived
+                                  ? `Invoice ${parsePoNotes(po.notes).invoiceNumber || "received"}`
+                                  : "Awaiting Invoice"}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-4 font-semibold">
+                              {money(Number(po.total_amount) || 0)}
+                            </td>
+                            <td className="py-2.5 px-4 text-emerald-600 font-medium">
+                              {money(Number(po.paid_amount) || 0)}
+                            </td>
+                            <td className="py-2.5 px-4 font-bold">{money(rem)}</td>
+                            <td className="py-2.5 px-4">
+                              <span className="status">{payStat}</span>
+                            </td>
+                            <td className="py-2.5 px-4 text-right">
+                              {rem > 0 ? (
+                                <Button
+                                  size="sm"
+                                  className="h-7 px-2.5 text-[11px]"
+                                  onClick={() => setSupplierPayPo(po)}
+                                >
+                                  Record Payment
+                                </Button>
+                              ) : (
+                                <span className="text-[11px] font-semibold text-emerald-600">
+                                  Settled
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+
           {/* SECTION 1: READY TO INVOICE */}
           {canGenerateInvoices &&
-            (tab === "All sections" || tab === "Ready to invoice" || tab === "Overview") && (
+            (tab === "All sections" || tab === "Ready to invoice") && (
             <section className="panel mb-6">
               <div className="panel-head flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                 <div>
@@ -5952,6 +6371,44 @@ export function ModuleWorkspace({
       ) : module === "analytics" ? (
         isSupervisor ? (
           <>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+              <p className="text-xs text-muted-foreground">
+                Operational &amp; inventory reports across your workspace.
+              </p>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-8 gap-1.5 text-xs font-semibold"
+                onClick={() => {
+                  const rows = [
+                    ["SKU", "Product", "Company", "On Hand", "Unit", "Reorder Level", "Selling Price"],
+                    ...dbProducts.map((p) => [
+                      p.sku,
+                      p.name,
+                      companies.find((c) => c.id === p.company_id)?.name || p.company_id,
+                      String(p.on_hand),
+                      p.unit,
+                      String(p.reorder_level ?? 0),
+                      String(p.unit_price ?? 0),
+                    ]),
+                  ];
+                  const csv = rows
+                    .map((r) => r.map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(","))
+                    .join("\n");
+                  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = `inventory-report-${new Date().toISOString().slice(0, 10)}.csv`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                  toast.success("Inventory report downloaded");
+                }}
+              >
+                <BarChart3 className="size-3.5" />
+                Reports (Export Inventory CSV)
+              </Button>
+            </div>
             <div className="kpi-grid">
               {analyticsKpis.map((k) => (
                 <div className="kpi" key={k.n}>
@@ -7699,15 +8156,24 @@ export function ModuleWorkspace({
                 )}
 
                 {visitPurpose === "Order booking" && currentUser?.role === "sales" && (
-                  <div className="mt-2 p-3 rounded-xl border border-primary/25 bg-primary/[0.04] text-xs space-y-1.5 animate-in fade-in">
+                  <div className="mt-2 p-3 rounded-xl border border-primary/25 bg-primary/[0.04] text-xs space-y-2 animate-in fade-in">
                     <p className="font-bold text-foreground flex items-center gap-1.5">
                       <ShoppingBag className="size-3.5 text-primary" />
-                      Book order after visit
+                      Book order from this visit
                     </p>
                     <p className="text-[11px] text-muted-foreground leading-relaxed">
-                      Save this visit, then tap <strong>Create Order</strong> — only customer,
-                      product and quantity. Vehicle is assigned later.
+                      Customer, company, and notes will be pre-filled in the order form.
                     </p>
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={handleCreateOrderFromVisit}
+                      disabled={visitOrderSubmitting}
+                      className="w-full h-9 text-xs font-bold gap-1.5 cursor-pointer"
+                    >
+                      <ShoppingBag className="size-3.5" />
+                      Save visit &amp; create order
+                    </Button>
                   </div>
                 )}
 
@@ -8304,6 +8770,32 @@ export function ModuleWorkspace({
 
                 return (
                   <div className={`space-y-4 ${isSalesVisits ? "sales-visits-compact" : ""}`}>
+                    {isSalesVisits && (
+                      <div className="grid grid-cols-2 gap-3">
+                        <Button
+                          type="button"
+                          onClick={() => setTab("Log a visit")}
+                          className="h-14 gap-2 text-sm font-bold shadow-xs cursor-pointer"
+                        >
+                          <MapPin className="size-4 shrink-0" />
+                          Log Visit
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={() =>
+                            navigateToCreateOrder({
+                              companyId: visitFirm || (company !== "all" ? company : undefined),
+                              customerName: visitSelectedCustomer || undefined,
+                            })
+                          }
+                          className="h-14 gap-2 text-sm font-bold shadow-xs cursor-pointer"
+                        >
+                          <ShoppingBag className="size-4 shrink-0" />
+                          Create Order
+                        </Button>
+                      </div>
+                    )}
                     {/* Summary KPIs — compact strip for sales */}
                     <div
                       className={
@@ -8373,7 +8865,7 @@ export function ModuleWorkspace({
                     <div className="space-y-3">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                         <h3 className="text-sm font-bold text-foreground">Visits</h3>
-                        {canLogFieldVisit && (
+                        {canLogFieldVisit && !isSalesVisits && (
                           <Button
                             size="sm"
                             onClick={() => setTab("Log a visit")}
@@ -9310,8 +9802,8 @@ export function ModuleWorkspace({
                       options={dbProducts.map((p) => ({
                         value: p.name,
                         label: p.name,
-                        sublabel: [p.sku, p.category].filter(Boolean).join(" \u00b7 ") || undefined,
-                        keywords: `${p.name} ${p.sku || ""} ${p.category || ""}`,
+                        sublabel: [p.code, p.category].filter(Boolean).join(" \u00b7 ") || undefined,
+                        keywords: `${p.name} ${p.code || ""} ${p.category || ""}`,
                       }))}
                     />
                   </div>
@@ -12354,6 +12846,80 @@ export function ModuleWorkspace({
             </label>
 
             <label className="drawer-field">
+              Place of supply
+              <select
+                value={raisePlaceOfSupply}
+                onChange={(e) =>
+                  setRaisePlaceOfSupply(e.target.value as "Intra-state" | "Inter-state")
+                }
+              >
+                <option value="Intra-state">Intra-state (CGST + SGST)</option>
+                <option value="Inter-state">Inter-state (IGST)</option>
+              </select>
+            </label>
+
+            {raiseBatchOptions.length > 0 && (
+              <label className="drawer-field">
+                Batch to dispatch from <span className="text-destructive">*</span>
+                <select value={raiseBatchId} onChange={(e) => setRaiseBatchId(e.target.value)}>
+                  <option value="">Select batch…</option>
+                  {raiseBatchOptions.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.batch_number} · {Number(b.quantity)} {b.unit}
+                      {b.expiry_date ? ` · exp ${b.expiry_date}` : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            {(() => {
+              const total = Number(selectedOrderForInvoice?.total_amount) || 0;
+              const gst = Number(selectedOrderForInvoice?.tax) || 0;
+              const half = Math.round((gst / 2) * 100) / 100;
+              return (
+                <div className="rounded-lg border border-border bg-muted/20 p-3 text-xs space-y-1">
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Taxable value</span>
+                    <span>{money(total - gst)}</span>
+                  </div>
+                  {raisePlaceOfSupply === "Intra-state" ? (
+                    <>
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">CGST</span>
+                        <span>{money(half)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">SGST</span>
+                        <span>{money(gst - half)}</span>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">IGST</span>
+                      <span>{money(gst)}</span>
+                    </div>
+                  )}
+                  {total > 50000 ? (
+                    <label className="drawer-field pt-2">
+                      E-way bill number <span className="text-destructive">*</span> (bill above ₹50,000)
+                      <input
+                        required
+                        value={raiseEwayNo}
+                        onChange={(e) => setRaiseEwayNo(e.target.value)}
+                        placeholder="Enter e-way bill number"
+                      />
+                    </label>
+                  ) : (
+                    <p className="pt-1 text-muted-foreground">
+                      No e-way bill needed (bill is ₹50,000 or less).
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
+
+            <label className="drawer-field">
               Payment Due Date
               <input
                 type="date"
@@ -12774,7 +13340,7 @@ export function ModuleWorkspace({
       <Sheet open={paymentModal} onOpenChange={setPaymentModal}>
         <SheetContent>
           <SheetHeader>
-            <SheetTitle>Record Payment for {selectedInvoiceForPayment?.id}</SheetTitle>
+            <SheetTitle>Add / Verify Payment — {selectedInvoiceForPayment?.id}</SheetTitle>
             <SheetDescription>
               Customer: {selectedInvoiceForPayment?.customer_name}
             </SheetDescription>
@@ -12792,40 +13358,372 @@ export function ModuleWorkspace({
                 </b>
               </p>
             </div>
+            <div className="grid grid-cols-2 gap-2">
+              {(
+                [
+                  { id: "full" as const, label: "Full payment" },
+                  { id: "partial" as const, label: "Partial payment" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setPaySettlement(opt.id);
+                    const rem = Number(selectedInvoiceForPayment?.remaining_amount || 0);
+                    if (opt.id === "full" && rem > 0) setPayAmount(String(rem));
+                  }}
+                  className={`rounded-lg border px-3 py-2 text-xs font-bold ${
+                    paySettlement === opt.id
+                      ? "border-primary bg-primary/10 text-primary"
+                      : "border-border bg-background hover:bg-muted/40"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
             <label className="drawer-field">
               Amount to Record (₹) <span className="text-destructive">*</span>
               <input
                 type="number"
                 required
                 min="0.01"
+                step="any"
+                max={Number(selectedInvoiceForPayment?.remaining_amount || 0) || undefined}
                 value={payAmount}
-                onChange={(e) => setPayAmount(e.target.value)}
+                readOnly={paySettlement === "full"}
+                onChange={(e) => {
+                  setPayAmount(e.target.value);
+                  if (paySettlement === "full") setPaySettlement("partial");
+                }}
               />
             </label>
             <label className="drawer-field">
-              Payment Method
+              Mode of Payment
               <select
                 value={payMethod}
                 onChange={(e) =>
-                  setPayMethod(e.target.value as "Bank Transfer" | "Cheque" | "Cash" | "UPI")
+                  setPayMethod(
+                    e.target.value as "Online" | "Cash" | "Bank Transfer" | "Cheque" | "UPI",
+                  )
                 }
               >
+                <option value="Online">Online (UTR)</option>
+                <option value="Cash">Cash</option>
                 <option value="Bank Transfer">Bank Transfer</option>
                 <option value="UPI">UPI</option>
                 <option value="Cheque">Cheque</option>
-                <option value="Cash">Cash</option>
               </select>
             </label>
             <label className="drawer-field">
-              Reference / Transaction ID
+              Date of Payment <span className="text-destructive">*</span>
               <input
-                value={payRef}
-                onChange={(e) => setPayRef(e.target.value)}
-                placeholder="TXN or Cheque Number"
+                type="date"
+                required
+                value={payDate}
+                onChange={(e) => setPayDate(e.target.value)}
               />
             </label>
+            {(payMethod === "Online" || payMethod === "Bank Transfer" || payMethod === "UPI") && (
+              <label className="drawer-field">
+                UTR Number <span className="text-destructive">*</span>
+                <input
+                  required
+                  value={payRef}
+                  onChange={(e) => setPayRef(e.target.value)}
+                  placeholder="Enter UTR / Transaction ID"
+                />
+              </label>
+            )}
+            {payMethod === "Cash" && (
+              <label className="drawer-field">
+                Paid to whom <span className="text-destructive">*</span>
+                <input
+                  required
+                  value={payPaidTo}
+                  onChange={(e) => setPayPaidTo(e.target.value)}
+                  placeholder="Person who received cash"
+                />
+              </label>
+            )}
+            {payMethod === "Cheque" && (
+              <label className="drawer-field">
+                Cheque Number
+                <input
+                  value={payRef}
+                  onChange={(e) => setPayRef(e.target.value)}
+                  placeholder="Enter Cheque Number"
+                />
+              </label>
+            )}
             <Button type="submit" className="w-full mt-6">
               Submit Payment Receipt
+            </Button>
+          </form>
+        </SheetContent>
+      </Sheet>
+
+      {/* NEW CUSTOMER PO / VERBAL ORDER SHEET */}
+      <Sheet open={poSheetOpen} onOpenChange={setPoSheetOpen}>
+        <SheetContent className="w-full sm:max-w-lg overflow-y-auto">
+          <SheetHeader>
+            <SheetTitle>New customer order</SheetTitle>
+            <SheetDescription>
+              Customer PO (PDF) or verbal order. The PO PDF is saved to Documents.
+            </SheetDescription>
+          </SheetHeader>
+          <form
+            className="mt-6 space-y-4"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const customer = dbCustomers.find((c) => c.id === poCustomerId);
+              const product = dbProducts.find((p) => p.id === custProductId);
+              const qty = Number(poQty);
+              const rate = Number(poRate);
+              if (!customer || !product || !(qty > 0) || !(rate > 0)) {
+                toast.error("Required fields missing", {
+                  description: "Pick customer and product, then enter quantity and rate.",
+                });
+                return;
+              }
+              if (poSource === "customer_po" && (!poNumber.trim() || !poPdfFile)) {
+                toast.error("Customer PO details missing", {
+                  description: "Enter the customer's PO number and attach the PO PDF.",
+                });
+                return;
+              }
+              setPoSaving(true);
+              try {
+                const actorName = currentUser?.name || "Supervisor";
+                let documentId: string | undefined;
+                if (poSource === "customer_po" && poPdfFile) {
+                  const doc = await uploadDocument({
+                    file: poPdfFile,
+                    title: `Customer PO ${poNumber.trim()} — ${customer.name}`,
+                    category: "customer_po",
+                    companyId: customer.company_id as CompanyId,
+                    notes: poDate ? `PO date ${poDate}` : "",
+                    uploadedBy: actorName,
+                    uploadedByRole: currentUser?.role as RoleType,
+                  });
+                  documentId = doc.id;
+                }
+                const subtotal = qty * rate;
+                const gst = Math.round(subtotal * Number(poGstRate)) / 100;
+                const res = await createOrder({
+                  companyId: customer.company_id,
+                  customerName: customer.name,
+                  customerId: customer.id,
+                  productId: product.id,
+                  productName: product.name,
+                  quantity: qty,
+                  unit: product.unit,
+                  unitPrice: rate,
+                  tax: gst,
+                  creatorName: actorName,
+                });
+                if (!res.success || !res.orderId) {
+                  toast.error("Could not create order", { description: res.error || "Try again." });
+                  return;
+                }
+                await saveOrderSalesDetails(
+                  res.orderId,
+                  {
+                    source: poSource,
+                    customerPoNumber: poSource === "customer_po" ? poNumber : undefined,
+                    customerPoDate: poSource === "customer_po" && poDate ? poDate : undefined,
+                    customerPoDocumentId: documentId,
+                    proformaRequired: poNeedsProforma,
+                  },
+                  actorName,
+                );
+                toast.success(`Order ${res.orderId} created`, {
+                  description: poNeedsProforma
+                    ? "Proforma is required: send it before raising the sales invoice."
+                    : "Raise the sales invoice from Accounts when ready.",
+                });
+                setPoSheetOpen(false);
+                setPoCustomerId("");
+                setPoNumber("");
+                setPoDate("");
+                setPoPdfFile(null);
+                setCustProductId("");
+                setPoQty("");
+                setPoRate("");
+                setPoNeedsProforma(false);
+                reloadData();
+              } catch (err) {
+                toast.error("Could not save order", {
+                  description: err instanceof Error ? err.message : "Try again.",
+                });
+              } finally {
+                setPoSaving(false);
+              }
+            }}
+          >
+            <label className="drawer-field">
+              Order type
+              <select
+                value={poSource}
+                onChange={(e) => setPoSource(e.target.value as "customer_po" | "verbal")}
+              >
+                <option value="customer_po">Customer PO (PDF)</option>
+                <option value="verbal">Verbal order</option>
+              </select>
+            </label>
+            <label className="drawer-field">
+              Customer <span className="text-destructive">*</span>
+              <select value={poCustomerId} onChange={(e) => setPoCustomerId(e.target.value)} required>
+                <option value="">Select customer…</option>
+                {dbCustomers.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {poSource === "customer_po" && (
+              <>
+                <label className="drawer-field">
+                  Customer PO number <span className="text-destructive">*</span>
+                  <input value={poNumber} onChange={(e) => setPoNumber(e.target.value)} required />
+                </label>
+                <label className="drawer-field">
+                  Customer PO date
+                  <input type="date" value={poDate} onChange={(e) => setPoDate(e.target.value)} />
+                </label>
+                <label className="drawer-field">
+                  Customer PO PDF <span className="text-destructive">*</span>
+                  <input
+                    type="file"
+                    accept="application/pdf,image/*"
+                    onChange={(e) => setPoPdfFile(e.target.files?.[0] || null)}
+                  />
+                </label>
+              </>
+            )}
+            <label className="drawer-field">
+              Product <span className="text-destructive">*</span>
+              <select value={custProductId} onChange={(e) => setCustProductId(e.target.value)} required>
+                <option value="">Select product…</option>
+                {dbProducts.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} · {Number(p.on_hand)} {p.unit} in stock
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="grid grid-cols-3 gap-3">
+              <label className="drawer-field">
+                Quantity <span className="text-destructive">*</span>
+                <input
+                  type="number"
+                  min="0.01"
+                  step="any"
+                  value={poQty}
+                  onChange={(e) => setPoQty(e.target.value)}
+                  required
+                />
+              </label>
+              <label className="drawer-field">
+                Rate (₹) <span className="text-destructive">*</span>
+                <input
+                  type="number"
+                  min="0.01"
+                  step="any"
+                  value={poRate}
+                  onChange={(e) => setPoRate(e.target.value)}
+                  required
+                />
+              </label>
+              <label className="drawer-field">
+                GST
+                <select
+                  value={poGstRate}
+                  onChange={(e) => setPoGstRate(e.target.value as "18" | "5")}
+                >
+                  <option value="18">18%</option>
+                  <option value="5">5%</option>
+                </select>
+              </label>
+            </div>
+            <div className="rounded-lg border border-border bg-muted/20 p-3 text-xs space-y-1">
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Taxable value</span>
+                <span>{money((Number(poQty) || 0) * (Number(poRate) || 0))}</span>
+              </div>
+              <div className="flex justify-between font-semibold">
+                <span>Total incl. GST</span>
+                <span>
+                  {money(
+                    Math.round(
+                      (Number(poQty) || 0) * (Number(poRate) || 0) * (1 + Number(poGstRate) / 100) * 100,
+                    ) / 100,
+                  )}
+                </span>
+              </div>
+            </div>
+            <label className="flex items-center gap-2 text-xs font-medium">
+              <input
+                type="checkbox"
+                checked={poNeedsProforma}
+                onChange={(e) => setPoNeedsProforma(e.target.checked)}
+              />
+              This client needs a proforma invoice first
+            </label>
+            <Button type="submit" className="w-full font-bold text-xs" disabled={poSaving}>
+              {poSaving ? "Saving…" : "Create order"}
+            </Button>
+          </form>
+        </SheetContent>
+      </Sheet>
+
+      {/* PROFORMA PAYMENT (UTR + DATE) SHEET */}
+      <Sheet open={!!proformaActionOrder} onOpenChange={(open) => !open && setProformaActionOrder(null)}>
+        <SheetContent>
+          <SheetHeader>
+            <SheetTitle>Proforma payment — {proformaActionOrder?.id}</SheetTitle>
+            <SheetDescription>
+              Record the customer&apos;s payment to unlock the sales invoice.
+            </SheetDescription>
+          </SheetHeader>
+          <form
+            className="mt-6 space-y-4"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!proformaActionOrder) return;
+              try {
+                await updateProformaStatus(
+                  proformaActionOrder.id,
+                  { type: "paid", utr: proformaUtr, receivedDate: proformaDate },
+                  currentUser?.name || "Supervisor",
+                );
+                toast.success("Proforma payment recorded");
+                setProformaActionOrder(null);
+                reloadData();
+              } catch (err) {
+                toast.error("Could not record payment", {
+                  description: err instanceof Error ? err.message : "Try again.",
+                });
+              }
+            }}
+          >
+            <label className="drawer-field">
+              UTR number <span className="text-destructive">*</span>
+              <input value={proformaUtr} onChange={(e) => setProformaUtr(e.target.value)} required />
+            </label>
+            <label className="drawer-field">
+              Date received <span className="text-destructive">*</span>
+              <input
+                type="date"
+                value={proformaDate}
+                onChange={(e) => setProformaDate(e.target.value)}
+                required
+              />
+            </label>
+            <Button type="submit" className="w-full font-bold text-xs">
+              Save payment
             </Button>
           </form>
         </SheetContent>

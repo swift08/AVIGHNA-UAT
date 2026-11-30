@@ -1302,12 +1302,11 @@ export function OrderTable({
       return;
     }
 
-    const autoApproved =
-      currentUser?.role === "super_admin" || currentUser?.permissions?.includes("*");
-    toast.success(autoApproved ? "Order created & approved" : "Order submitted", {
-      description: autoApproved
-        ? `Order #${res.orderId} for ${customerName} is approved — no further approval needed.`
-        : `Order #${res.orderId} created for ${customerName}.`,
+    const needsApproval = res.order?.status === "Pending approval";
+    toast.success(needsApproval ? "Order sent for price approval" : "Order created", {
+      description: needsApproval
+        ? `Order #${res.orderId} for ${customerName} is below catalog selling price and needs Super Admin approval.`
+        : `Order #${res.orderId} for ${customerName} is ready for invoicing — no approval needed.`,
     });
     if (onRefresh) onRefresh();
     setCreateOpen(false);

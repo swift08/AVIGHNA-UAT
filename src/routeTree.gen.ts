@@ -27,6 +27,8 @@ import { Route as SuppliersRouteImport } from './routes/suppliers'
 import { Route as TasksRouteImport } from './routes/tasks'
 import { Route as CustomersIndexRouteImport } from './routes/customers.index'
 import { Route as CustomersCustomerIdRouteImport } from './routes/customers.$customerId'
+import { Route as InventoryIndexRouteImport } from './routes/inventory.index'
+import { Route as InventoryProductIdRouteImport } from './routes/inventory.$productId'
 import { Route as SuppliersIndexRouteImport } from './routes/suppliers.index'
 import { Route as SuppliersSupplierIdRouteImport } from './routes/suppliers.$supplierId'
 
@@ -120,6 +122,16 @@ const CustomersCustomerIdRoute = CustomersCustomerIdRouteImport.update({
   path: '/$customerId',
   getParentRoute: () => CustomersRoute,
 } as any)
+const InventoryIndexRoute = InventoryIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => InventoryRoute,
+} as any)
+const InventoryProductIdRoute = InventoryProductIdRouteImport.update({
+  id: '/$productId',
+  path: '/$productId',
+  getParentRoute: () => InventoryRoute,
+} as any)
 const SuppliersIndexRoute = SuppliersIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -140,7 +152,7 @@ export interface FileRoutesByFullPath {
   '/customers': typeof CustomersRouteWithChildren
   '/documents': typeof DocumentsRoute
   '/field-visits': typeof FieldVisitsRoute
-  '/inventory': typeof InventoryRoute
+  '/inventory': typeof InventoryRouteWithChildren
   '/invoices': typeof InvoicesRoute
   '/leads': typeof LeadsRoute
   '/logistics': typeof LogisticsRoute
@@ -149,8 +161,10 @@ export interface FileRoutesByFullPath {
   '/suppliers': typeof SuppliersRouteWithChildren
   '/tasks': typeof TasksRoute
   '/customers/$customerId': typeof CustomersCustomerIdRoute
+  '/inventory/$productId': typeof InventoryProductIdRoute
   '/suppliers/$supplierId': typeof SuppliersSupplierIdRoute
   '/customers/': typeof CustomersIndexRoute
+  '/inventory/': typeof InventoryIndexRoute
   '/suppliers/': typeof SuppliersIndexRoute
 }
 export interface FileRoutesByTo {
@@ -161,7 +175,6 @@ export interface FileRoutesByTo {
   '/credit': typeof CreditRoute
   '/documents': typeof DocumentsRoute
   '/field-visits': typeof FieldVisitsRoute
-  '/inventory': typeof InventoryRoute
   '/invoices': typeof InvoicesRoute
   '/leads': typeof LeadsRoute
   '/logistics': typeof LogisticsRoute
@@ -169,8 +182,10 @@ export interface FileRoutesByTo {
   '/purchases': typeof PurchasesRoute
   '/tasks': typeof TasksRoute
   '/customers/$customerId': typeof CustomersCustomerIdRoute
+  '/inventory/$productId': typeof InventoryProductIdRoute
   '/suppliers/$supplierId': typeof SuppliersSupplierIdRoute
   '/customers': typeof CustomersIndexRoute
+  '/inventory': typeof InventoryIndexRoute
   '/suppliers': typeof SuppliersIndexRoute
 }
 export interface FileRoutesById {
@@ -183,7 +198,7 @@ export interface FileRoutesById {
   '/customers': typeof CustomersRouteWithChildren
   '/documents': typeof DocumentsRoute
   '/field-visits': typeof FieldVisitsRoute
-  '/inventory': typeof InventoryRoute
+  '/inventory': typeof InventoryRouteWithChildren
   '/invoices': typeof InvoicesRoute
   '/leads': typeof LeadsRoute
   '/logistics': typeof LogisticsRoute
@@ -192,8 +207,10 @@ export interface FileRoutesById {
   '/suppliers': typeof SuppliersRouteWithChildren
   '/tasks': typeof TasksRoute
   '/customers/$customerId': typeof CustomersCustomerIdRoute
+  '/inventory/$productId': typeof InventoryProductIdRoute
   '/suppliers/$supplierId': typeof SuppliersSupplierIdRoute
   '/customers/': typeof CustomersIndexRoute
+  '/inventory/': typeof InventoryIndexRoute
   '/suppliers/': typeof SuppliersIndexRoute
 }
 export interface FileRouteTypes {
@@ -216,8 +233,10 @@ export interface FileRouteTypes {
     | '/suppliers'
     | '/tasks'
     | '/customers/$customerId'
+    | '/inventory/$productId'
     | '/suppliers/$supplierId'
     | '/customers/'
+    | '/inventory/'
     | '/suppliers/'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -228,7 +247,6 @@ export interface FileRouteTypes {
     | '/credit'
     | '/documents'
     | '/field-visits'
-    | '/inventory'
     | '/invoices'
     | '/leads'
     | '/logistics'
@@ -236,8 +254,10 @@ export interface FileRouteTypes {
     | '/purchases'
     | '/tasks'
     | '/customers/$customerId'
+    | '/inventory/$productId'
     | '/suppliers/$supplierId'
     | '/customers'
+    | '/inventory'
     | '/suppliers'
   id:
     | '__root__'
@@ -258,8 +278,10 @@ export interface FileRouteTypes {
     | '/suppliers'
     | '/tasks'
     | '/customers/$customerId'
+    | '/inventory/$productId'
     | '/suppliers/$supplierId'
     | '/customers/'
+    | '/inventory/'
     | '/suppliers/'
   fileRoutesById: FileRoutesById
 }
@@ -272,7 +294,7 @@ export interface RootRouteChildren {
   CustomersRoute: typeof CustomersRouteWithChildren
   DocumentsRoute: typeof DocumentsRoute
   FieldVisitsRoute: typeof FieldVisitsRoute
-  InventoryRoute: typeof InventoryRoute
+  InventoryRoute: typeof InventoryRouteWithChildren
   InvoicesRoute: typeof InvoicesRoute
   LeadsRoute: typeof LeadsRoute
   LogisticsRoute: typeof LogisticsRoute
@@ -410,6 +432,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof CustomersCustomerIdRouteImport
       parentRoute: typeof CustomersRoute
     }
+    '/inventory/': {
+      id: '/inventory/'
+      path: '/'
+      fullPath: '/inventory/'
+      preLoaderRoute: typeof InventoryIndexRouteImport
+      parentRoute: typeof InventoryRoute
+    }
+    '/inventory/$productId': {
+      id: '/inventory/$productId'
+      path: '/$productId'
+      fullPath: '/inventory/$productId'
+      preLoaderRoute: typeof InventoryProductIdRouteImport
+      parentRoute: typeof InventoryRoute
+    }
     '/suppliers/': {
       id: '/suppliers/'
       path: '/'
@@ -441,6 +477,20 @@ const CustomersRouteWithChildren = CustomersRoute._addFileChildren(
   CustomersRouteChildren,
 )
 
+interface InventoryRouteChildren {
+  InventoryProductIdRoute: typeof InventoryProductIdRoute
+  InventoryIndexRoute: typeof InventoryIndexRoute
+}
+
+const InventoryRouteChildren: InventoryRouteChildren = {
+  InventoryProductIdRoute: InventoryProductIdRoute,
+  InventoryIndexRoute: InventoryIndexRoute,
+}
+
+const InventoryRouteWithChildren = InventoryRoute._addFileChildren(
+  InventoryRouteChildren,
+)
+
 interface SuppliersRouteChildren {
   SuppliersSupplierIdRoute: typeof SuppliersSupplierIdRoute
   SuppliersIndexRoute: typeof SuppliersIndexRoute
@@ -464,7 +514,7 @@ const rootRouteChildren: RootRouteChildren = {
   CustomersRoute: CustomersRouteWithChildren,
   DocumentsRoute: DocumentsRoute,
   FieldVisitsRoute: FieldVisitsRoute,
-  InventoryRoute: InventoryRoute,
+  InventoryRoute: InventoryRouteWithChildren,
   InvoicesRoute: InvoicesRoute,
   LeadsRoute: LeadsRoute,
   LogisticsRoute: LogisticsRoute,

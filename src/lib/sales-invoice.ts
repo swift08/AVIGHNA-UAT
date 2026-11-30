@@ -346,7 +346,7 @@ export function buildSalesInvoiceHtml(opts: {
           <td class="center">1</td>
           <td>
             <div class="val">${esc(productName)}</div>
-            <div class="tiny muted">Against Order ${esc(order?.id || invoice.order_id || "")}</div>
+            <div class="tiny muted">Against Order ${esc(order?.id || invoice.order_id || "")}${order?.batch_number ? ` · Batch / Lot: ${esc(order.batch_number)}` : ""}</div>
           </td>
           <td>11081200</td>
           <td class="right">${esc(qtyLabel)}</td>

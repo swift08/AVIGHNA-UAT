@@ -96,13 +96,6 @@ export const navigation = [
       { name: "Leads", url: "/leads", icon: Users, perm: "leads.view" },
       { name: "Customers", url: "/customers", icon: Building2, perm: "customers.view" },
       { name: "Field visits", url: "/field-visits", icon: MapPin, perm: "field_visits.view" },
-      {
-        name: "Payments due",
-        url: "/accounts",
-        icon: CreditCard,
-        perm: "payments.record",
-        salesOnly: true,
-      },
     ],
   },
   {
@@ -113,19 +106,12 @@ export const navigation = [
       { name: "Purchases", url: "/purchases", icon: FileText, perm: "purchases.view" },
       { name: "Suppliers", url: "/suppliers", icon: Factory, perm: "suppliers.view" },
       { name: "Logistics", url: "/logistics", icon: Truck, perm: "logistics.view" },
-      {
-        name: "Floor analytics",
-        url: "/analytics",
-        icon: BarChart3,
-        perm: "analytics.view",
-        supervisorOnly: true,
-      },
     ],
   },
   {
     section: "Finance & control",
     items: [
-      { name: "Invoices", url: "/accounts", icon: CreditCard, perm: "invoices.view" },
+      { name: "Accounts", url: "/accounts", icon: CreditCard, perm: "invoices.view" },
       { name: "Credit control", url: "/credit", icon: Scale, perm: "credit.view" },
       {
         name: "Analytics",
@@ -140,10 +126,46 @@ export const navigation = [
   },
 ];
 
+export const supervisorNavigation = [
+  {
+    section: "Daily desk",
+    items: [
+      { name: "Overview", url: "/", icon: LayoutDashboard },
+      { name: "My work", url: "/tasks", icon: ListTodo, perm: "tasks.view" },
+      { name: "Leads", url: "/leads", icon: Users, perm: "leads.view" },
+    ],
+  },
+  {
+    section: "Trade & operations",
+    items: [
+      { name: "Suppliers", url: "/suppliers", icon: Factory, perm: "suppliers.view" },
+      { name: "Inventory", url: "/inventory", icon: Package, perm: "inventory.view" },
+      { name: "Customers", url: "/customers", icon: Building2, perm: "customers.view" },
+      { name: "Logistics", url: "/logistics", icon: Truck, perm: "logistics.view" },
+    ],
+  },
+  {
+    section: "Money",
+    items: [
+      { name: "Accounts", url: "/accounts", icon: CreditCard, perm: "invoices.view" },
+      { name: "Analytics", url: "/analytics", icon: ArrowUpRight, perm: "analytics.view" },
+    ],
+  },
+  {
+    section: "Oversight & files",
+    items: [
+      { name: "Field visits", url: "/field-visits", icon: MapPin, perm: "field_visits.view" },
+      { name: "Documents", url: "/documents", icon: FileText },
+    ],
+  },
+];
+
 function navLabel(
   item: (typeof navigation)[number]["items"][number],
-  _role: string | undefined,
+  role: string | undefined,
 ) {
+  const normalized = role === "accounts" ? "supervisor" : role;
+  if (normalized === "supervisor" && item.url === "/administration") return "Team logins";
   return item.name;
 }
 
@@ -168,10 +190,14 @@ function navVisible(
       (!item.perm || hasPermission(item.perm))
     );
   }
-  // Sales uses "Payments due" instead of the Finance Invoices link.
-  if (item.name === "Invoices" && normalized === "sales") return false;
-  // Supervisors use Administration only for Team logins (propose → SA approve).
-  if (item.name === "Administration" && normalized === "supervisor") return true;
+  // Sales uses "Payments due" instead of the Finance Accounts link.
+  if (item.name === "Accounts" && normalized === "sales") return false;
+  // Supervisor accesses Supplier POs inside Suppliers and Customer Orders/POs inside Customers.
+  if (normalized === "supervisor" && (item.url === "/purchases" || item.url === "/orders")) {
+    return false;
+  }
+  // Administration & Team logins are strictly Super Admin only.
+  if (item.url === "/administration") return normalized === "super_admin";
   return !item.perm || hasPermission(item.perm);
 }
 
@@ -461,7 +487,10 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
         </div>
 
         <nav className="flex-1 overflow-y-auto px-3 pb-4" aria-label="Main navigation">
-          {navigation.map((group) => {
+          {((currentUser?.role === "supervisor" || currentUser?.role === "accounts")
+            ? supervisorNavigation
+            : navigation
+          ).map((group) => {
             const visibleItems = group.items.filter((item) => {
               if (!navVisible(item, currentUser?.role, hasPermission)) return false;
               if (fieldApp && currentUser?.role === "super_admin") {
@@ -712,13 +741,20 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
               {currentUser?.role === "sales" && hasPermission("field_visits.view") && (
                 <Link
                   to="/field-visits"
-                  className={`mobile-bottom-nav-item ${path === "/field-visits" ? "active" : ""}`}
+                  className={`mobile-bottom-nav-item ${
+                    path === "/field-visits" ||
+                    path.startsWith("/field-visits/") ||
+                    path === "/orders" ||
+                    path.startsWith("/orders/")
+                      ? "active"
+                      : ""
+                  }`}
                 >
                   <MapPin className="size-4" />
                   <span>Visits</span>
                 </Link>
               )}
-              {hasPermission("orders.view") && (
+              {currentUser?.role !== "sales" && hasPermission("orders.view") && (
                 <Link
                   to="/orders"
                   className={`mobile-bottom-nav-item ${path === "/orders" ? "active" : ""}`}
@@ -752,15 +788,6 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
                 >
                   <Building2 className="size-4" />
                   <span>Customers</span>
-                </Link>
-              )}
-              {currentUser.role === "sales" && hasPermission("payments.record") && (
-                <Link
-                  to="/accounts"
-                  className={`mobile-bottom-nav-item ${path === "/accounts" ? "active" : ""}`}
-                >
-                  <CreditCard className="size-4" />
-                  <span>Payments</span>
                 </Link>
               )}
             </>
@@ -913,7 +940,10 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
               className="flex-1 overflow-y-auto px-3 py-3 space-y-4"
               aria-label="Mobile drawer navigation"
             >
-              {navigation.map((group) => {
+              {((currentUser?.role === "supervisor" || currentUser?.role === "accounts")
+                ? supervisorNavigation
+                : navigation
+              ).map((group) => {
                 const visibleItems = group.items.filter((item) => {
                   if (!navVisible(item, currentUser?.role, hasPermission)) return false;
                   if (fieldApp && currentUser?.role === "super_admin") {
