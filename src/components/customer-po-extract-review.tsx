@@ -1,0 +1,494 @@
+import { useEffect, useMemo, useState } from "react";
+import { Loader2 } from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import {
+  extractCustomerPoFields,
+  fieldStatus,
+  finalizeCoaExtraction,
+  normalizeDateValue,
+  parseQuantityNumber,
+  type CoaField,
+} from "@/lib/coa-ocr";
+import {
+  extractCoaInBrowser,
+  guessCoaMimeType,
+  isCoaImageFile,
+} from "@/lib/coa-client-ocr";
+import { extractCoaDocument } from "@/lib/coa-service";
+import type { RoleType } from "@/lib/auth-service";
+import type { DBCustomer, DBProduct } from "@/lib/erp-service";
+
+type Stage = "processing" | "review";
+
+export type CustomerPoExtracted = {
+  poNumber: string;
+  poDate: string;
+  productId: string;
+  productName: string;
+  quantity: string;
+  rate: string;
+  customerId: string;
+  customerName: string;
+};
+
+function statusClass(status: ReturnType<typeof fieldStatus>) {
+  if (status === "ok") return "border-emerald-500/40 bg-emerald-500/5";
+  if (status === "low") return "border-amber-500/40 bg-amber-500/5";
+  if (status === "invalid") return "border-destructive/50 bg-destructive/5";
+  return "border-border bg-muted/20";
+}
+
+function FieldInput({
+  label,
+  field,
+  kind = "text",
+  onChange,
+}: {
+  label: string;
+  field: CoaField;
+  kind?: "text" | "date" | "number";
+  onChange: (next: CoaField) => void;
+}) {
+  const status = fieldStatus(field, kind);
+  return (
+    <label
+      className={`flex min-w-0 flex-col gap-1.5 rounded-md border p-2.5 text-[12px] ${statusClass(status)}`}
+    >
+      <span className="flex min-w-0 items-center justify-between gap-2">
+        <span className="truncate font-medium text-foreground">{label}</span>
+        <span className="shrink-0 rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">
+          {status === "ok" ? "OK" : status === "low" ? "Check" : status === "invalid" ? "Invalid" : "Edit"}
+        </span>
+      </span>
+      <input
+        className="h-9 w-full min-w-0 rounded-md border border-border bg-background px-2.5 text-[13px] outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        value={field.value || ""}
+        onChange={(e) =>
+          onChange({
+            value: e.target.value || null,
+            confidence: Math.max(field.confidence, 0.9),
+          })
+        }
+        placeholder={kind === "date" ? "YYYY-MM-DD" : undefined}
+      />
+    </label>
+  );
+}
+
+function fileToBase64(file: File) {
+  return file.arrayBuffer().then((buffer) => {
+    const bytes = new Uint8Array(buffer);
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(binary);
+  });
+}
+
+function normalizeKey(value: string) {
+  return value
+    .toLowerCase()
+    .replace(/[–—−]/g, "-")
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function matchProduct(products: DBProduct[], name: string | null | undefined): DBProduct | null {
+  const target = normalizeKey(name || "");
+  if (!target) return null;
+  const exact = products.find((p) => normalizeKey(p.name) === target);
+  if (exact) return exact;
+  return (
+    products.find((p) => {
+      const key = normalizeKey(p.name);
+      return key.includes(target) || target.includes(key);
+    }) || null
+  );
+}
+
+function matchCustomer(
+  customers: DBCustomer[],
+  name: string | null | undefined,
+): DBCustomer | null {
+  const target = normalizeKey(name || "");
+  if (!target) return null;
+  const exact = customers.find((c) => normalizeKey(c.name) === target);
+  if (exact) return exact;
+  return (
+    customers.find((c) => {
+      const key = normalizeKey(c.name);
+      return key.includes(target) || target.includes(key);
+    }) || null
+  );
+}
+
+export function CustomerPoExtractReviewSheet({
+  open,
+  onOpenChange,
+  file,
+  actorRole,
+  companyId = "asian",
+  products,
+  customers,
+  preferredCustomerId,
+  onConfirmed,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  file: File | null;
+  actorRole: RoleType | undefined;
+  companyId?: string;
+  products: DBProduct[];
+  customers: DBCustomer[];
+  preferredCustomerId?: string;
+  onConfirmed: (result: CustomerPoExtracted) => void;
+}) {
+  const [stage, setStage] = useState<Stage>("processing");
+  const [warning, setWarning] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [poNumber, setPoNumber] = useState<CoaField>({ value: null, confidence: 0 });
+  const [poDate, setPoDate] = useState<CoaField>({ value: null, confidence: 0 });
+  const [productName, setProductName] = useState<CoaField>({ value: null, confidence: 0 });
+  const [quantity, setQuantity] = useState<CoaField>({ value: null, confidence: 0 });
+  const [rate, setRate] = useState<CoaField>({ value: null, confidence: 0 });
+  const [customerName, setCustomerName] = useState<CoaField>({ value: null, confidence: 0 });
+  const [productId, setProductId] = useState("");
+  const [customerId, setCustomerId] = useState(preferredCustomerId || "");
+
+  const matchedProduct = useMemo(
+    () => products.find((p) => p.id === productId) || null,
+    [products, productId],
+  );
+  const matchedCustomer = useMemo(
+    () => customers.find((c) => c.id === customerId) || null,
+    [customers, customerId],
+  );
+
+  const reset = () => {
+    setStage("processing");
+    setWarning(null);
+    setError("");
+    setPoNumber({ value: null, confidence: 0 });
+    setPoDate({ value: null, confidence: 0 });
+    setProductName({ value: null, confidence: 0 });
+    setQuantity({ value: null, confidence: 0 });
+    setRate({ value: null, confidence: 0 });
+    setCustomerName({ value: null, confidence: 0 });
+    setProductId("");
+    setCustomerId(preferredCustomerId || "");
+  };
+
+  const close = (next: boolean) => {
+    if (!next) reset();
+    onOpenChange(next);
+  };
+
+  useEffect(() => {
+    if (!open || !file) return;
+    let cancelled = false;
+
+    const run = async () => {
+      setStage("processing");
+      setWarning(null);
+      setError("");
+      if (!actorRole) {
+        setWarning("Sign in to auto-read the PO. You can still enter details manually.");
+        setStage("review");
+        return;
+      }
+      try {
+        const encoded = await fileToBase64(file);
+        const mimeType = guessCoaMimeType(file);
+        let ocrText = "";
+        let browserError: string | undefined;
+
+        if (isCoaImageFile(file)) {
+          const browser = await extractCoaInBrowser(file);
+          if (cancelled) return;
+          ocrText = browser.text || "";
+          browserError = browser.error;
+        }
+
+        const res = await extractCoaDocument({
+          data: {
+            actorRole,
+            fileName: file.name,
+            mimeType,
+            base64: encoded,
+            companyId: companyId === "all" ? "asian" : companyId,
+            ...(ocrText.trim() ? { ocrText } : {}),
+          },
+        });
+        if (cancelled) return;
+
+        let sourceText = ocrText;
+        if (res.ok) {
+          if (res.text?.trim()) sourceText = res.text;
+          const finalized = finalizeCoaExtraction(res.extraction, sourceText);
+          // Merge structured fields so heuristics still see product/qty/party when labels differ.
+          sourceText = [
+            sourceText,
+            finalized.productName.value || "",
+            finalized.dispatchQuantity.value || "",
+            finalized.invoiceNumber.value || "",
+            finalized.invoiceDate.value || "",
+            finalized.invoiceAmount.value || "",
+            finalized.supplierName.value || "",
+          ]
+            .filter(Boolean)
+            .join("\n");
+          if (res.warning) setWarning(res.warning);
+        } else {
+          setWarning(
+            browserError ||
+              res.error ||
+              "Could not auto-read this PO. Enter details manually, then confirm.",
+          );
+        }
+
+        const fields = extractCustomerPoFields(sourceText || ocrText || "");
+        // Prefer structured COA fields when customer-PO heuristics are empty.
+        if (res.ok) {
+          if (!fields.productName.value && res.extraction.productName.value) {
+            fields.productName = res.extraction.productName;
+          }
+          if (!fields.quantity.value) {
+            const q =
+              parseQuantityNumber(res.extraction.dispatchQuantity.value) ||
+              parseQuantityNumber(res.extraction.batchQuantity.value);
+            if (q > 0) fields.quantity = { value: String(q), confidence: 0.7 };
+          }
+          if (!fields.customerName.value && res.extraction.supplierName.value) {
+            fields.customerName = res.extraction.supplierName;
+          }
+          if (!fields.poDate.value && res.extraction.invoiceDate.value) {
+            const iso = normalizeDateValue(res.extraction.invoiceDate.value);
+            fields.poDate = {
+              value: iso || res.extraction.invoiceDate.value,
+              confidence: res.extraction.invoiceDate.confidence,
+            };
+          }
+          if (!fields.poNumber.value && res.extraction.invoiceNumber.value) {
+            // Some customer POs OCR as "Invoice No." — use as weak PO number fallback.
+            fields.poNumber = {
+              value: res.extraction.invoiceNumber.value,
+              confidence: Math.min(res.extraction.invoiceNumber.confidence, 0.55),
+            };
+          }
+          if (!fields.rate.value && res.extraction.invoiceAmount.value) {
+            const amount = parseQuantityNumber(res.extraction.invoiceAmount.value);
+            const qty = parseQuantityNumber(fields.quantity.value);
+            if (amount > 0 && qty > 0) {
+              fields.rate = {
+                value: String(Math.round((amount / qty) * 100) / 100),
+                confidence: 0.55,
+              };
+            }
+          }
+        }
+
+        setPoNumber(fields.poNumber);
+        setPoDate(
+          fields.poDate.value
+            ? {
+                value: normalizeDateValue(fields.poDate.value) || fields.poDate.value,
+                confidence: fields.poDate.confidence,
+              }
+            : fields.poDate,
+        );
+        setProductName(fields.productName);
+        setQuantity(fields.quantity);
+        setRate(fields.rate);
+        setCustomerName(fields.customerName);
+
+        const product = matchProduct(products, fields.productName.value);
+        setProductId(product?.id || "");
+        const customer =
+          (preferredCustomerId && customers.find((c) => c.id === preferredCustomerId)) ||
+          matchCustomer(customers, fields.customerName.value);
+        setCustomerId(customer?.id || preferredCustomerId || "");
+
+        setStage("review");
+        toast.message("Review extracted Customer PO details — confirm if correct.");
+      } catch (err) {
+        if (cancelled) return;
+        setWarning(err instanceof Error ? err.message : "Could not read Customer PO.");
+        setStage("review");
+      }
+    };
+
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, file, actorRole, companyId, products, customers, preferredCustomerId]);
+
+  const handleConfirm = () => {
+    const number = (poNumber.value || "").trim();
+    if (!number) {
+      setError("Enter the Customer PO number.");
+      toast.error("Customer PO number is required.");
+      return;
+    }
+    if (!productId) {
+      setError("Select the matching catalog product.");
+      toast.error("Select a product from the list.");
+      return;
+    }
+    const qty = parseQuantityNumber(quantity.value);
+    const rateNum = parseQuantityNumber(rate.value);
+    if (!(qty > 0)) {
+      setError("Enter a valid quantity.");
+      toast.error("Enter quantity.");
+      return;
+    }
+    if (!(rateNum > 0)) {
+      setError("Enter a valid rate.");
+      toast.error("Enter rate.");
+      return;
+    }
+
+    onConfirmed({
+      poNumber: number,
+      poDate: normalizeDateValue(poDate.value) || (poDate.value || "").trim(),
+      productId,
+      productName: matchedProduct?.name || (productName.value || "").trim(),
+      quantity: String(qty),
+      rate: String(rateNum),
+      customerId: customerId || "",
+      customerName: matchedCustomer?.name || (customerName.value || "").trim(),
+    });
+    toast.success("Details applied to the order form.");
+    close(false);
+  };
+
+  return (
+    <Sheet open={open && !!file} onOpenChange={close}>
+      <SheetContent className="flex w-full flex-col overflow-y-auto !max-w-[min(96vw,640px)] sm:!max-w-[min(96vw,640px)] pb-16">
+        <SheetHeader className="shrink-0 pr-8">
+          <SheetTitle>
+            {stage === "processing" ? "Reading Customer PO…" : "Are these details correct?"}
+          </SheetTitle>
+          <SheetDescription>
+            {stage === "processing"
+              ? `Extracting text from ${file?.name || "the PDF"}…`
+              : "Edit any field, then confirm to fill the New customer order form."}
+          </SheetDescription>
+        </SheetHeader>
+
+        <div className="mt-5 space-y-4 pb-10">
+          {stage === "processing" && (
+            <p className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Loader2 className="size-3.5 animate-spin" />
+              Reading the full Customer PO…
+            </p>
+          )}
+
+          {stage === "review" && (
+            <>
+              {warning && (
+                <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300">
+                  {warning}
+                </p>
+              )}
+
+              <p className="text-[11px] text-muted-foreground">
+                File: <strong className="text-foreground">{file?.name}</strong>
+              </p>
+
+              <div className="grid gap-2 sm:grid-cols-2">
+                <FieldInput label="Customer PO number" field={poNumber} onChange={setPoNumber} />
+                <FieldInput
+                  label="Customer PO date"
+                  field={poDate}
+                  kind="date"
+                  onChange={setPoDate}
+                />
+                <FieldInput
+                  label="Product (from PDF)"
+                  field={productName}
+                  onChange={(next) => {
+                    setProductName(next);
+                    const match = matchProduct(products, next.value);
+                    if (match) setProductId(match.id);
+                  }}
+                />
+                <label className="flex min-w-0 flex-col gap-1.5 rounded-md border border-border bg-muted/20 p-2.5 text-[12px]">
+                  <span className="font-medium text-foreground">Catalog product</span>
+                  <select
+                    className="h-9 w-full rounded-md border border-border bg-background px-2.5 text-[13px]"
+                    value={productId}
+                    onChange={(e) => setProductId(e.target.value)}
+                  >
+                    <option value="">Select product…</option>
+                    {products.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <FieldInput
+                  label="Quantity"
+                  field={quantity}
+                  kind="number"
+                  onChange={setQuantity}
+                />
+                <FieldInput label="Rate (₹)" field={rate} kind="number" onChange={setRate} />
+                <FieldInput
+                  label="Customer / buyer (from PDF)"
+                  field={customerName}
+                  onChange={(next) => {
+                    setCustomerName(next);
+                    const match = matchCustomer(customers, next.value);
+                    if (match) setCustomerId(match.id);
+                  }}
+                />
+                <label className="flex min-w-0 flex-col gap-1.5 rounded-md border border-border bg-muted/20 p-2.5 text-[12px]">
+                  <span className="font-medium text-foreground">Customer</span>
+                  <select
+                    className="h-9 w-full rounded-md border border-border bg-background px-2.5 text-[13px]"
+                    value={customerId}
+                    onChange={(e) => setCustomerId(e.target.value)}
+                  >
+                    <option value="">Select customer…</option>
+                    {customers.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              {error && (
+                <p className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[11px] text-destructive">
+                  {error}
+                </p>
+              )}
+
+              <div className="flex flex-wrap gap-2 pt-1">
+                <Button type="button" variant="outline" className="h-9 text-xs" onClick={() => close(false)}>
+                  Cancel
+                </Button>
+                <Button type="button" className="h-9 text-xs" onClick={handleConfirm}>
+                  Yes, details are correct — apply
+                </Button>
+              </div>
+            </>
+          )}
+        </div>
+      </SheetContent>
+    </Sheet>
+  );
+}

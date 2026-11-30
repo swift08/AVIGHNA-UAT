@@ -105,6 +105,7 @@ import { listStaffLogins } from "@/lib/login-admin";
 import { TeamLogins } from "./team-logins";
 import { AuditLogsPanel } from "./audit-logs-panel";
 import { CoaImportButton, ProductBatchesPanel } from "./coa-import";
+import { CustomerPoExtractReviewSheet } from "./customer-po-extract-review";
 import { PoInvoiceReceiveSheet, SupplierPaymentSheet } from "./po-invoice-receive";
 import { getBatchCoaAccess, listProductBatches } from "@/lib/coa-service";
 import {
@@ -544,24 +545,41 @@ export function ModuleWorkspace({
   const [editStockReason, setEditStockReason] = useState("Physical inventory recount / audit");
   const [editStockNotes, setEditStockNotes] = useState("");
 
-  // Purchase Order modal state
+  // Purchase Order modal state (multi-item lines)
+  type PoLineDraft = {
+    key: string;
+    productId: string;
+    productName: string;
+    quantity: string;
+    unit: string;
+    isCustomUnit: boolean;
+    customUnit: string;
+    price: string;
+  };
+  const newPoLine = (): PoLineDraft => ({
+    key: `line-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    productId: "",
+    productName: "",
+    quantity: "100",
+    unit: "kg",
+    isCustomUnit: false,
+    customUnit: "",
+    price: "250",
+  });
   const [poModal, setPoModal] = useState(false);
   const [poSupplier, setPoSupplier] = useState("");
-  const [poProductId, setPoProductId] = useState("");
-  const [poProduct, setPoProduct] = useState("");
+  const [poLines, setPoLines] = useState<PoLineDraft[]>(() => [newPoLine()]);
   const [poProductPdfs, setPoProductPdfs] = useState<
     Array<{ id: string; batch_number: string; coa_file_name: string | null; has_coa: boolean }>
   >([]);
   const [poProductPdfsLoading, setPoProductPdfsLoading] = useState(false);
   const [poPdfBusyId, setPoPdfBusyId] = useState<string | null>(null);
-  const [poQuantity, setPoQuantity] = useState("100");
-  const [poUnit, setPoUnit] = useState("kg");
-  const [isCustomPoUnit, setIsCustomPoUnit] = useState(false);
-  const [customPoUnit, setCustomPoUnit] = useState("");
-  const [poPrice, setPoPrice] = useState("250");
+  const [poPdfPreviewLineKey, setPoPdfPreviewLineKey] = useState<string | null>(null);
   const [poCompany, setPoCompany] = useState("asian");
   const [poRemark, setPoRemark] = useState("GST Extra");
   const [poDocTick, setPoDocTick] = useState(0);
+  const poProductId = poLines.find((l) => l.key === poPdfPreviewLineKey)?.productId || poLines[0]?.productId || "";
+  const poProduct = poLines.find((l) => l.key === poPdfPreviewLineKey)?.productName || poLines[0]?.productName || "";
 
   // Supervisor partial receive (manual qty → stock tagged to PO). PDFs go in Documents.
   const [receivePo, setReceivePo] = useState<DBPurchaseOrder | null>(null);
@@ -779,6 +797,7 @@ export function ModuleWorkspace({
   const [poNumber, setPoNumber] = useState("");
   const [poDate, setPoDate] = useState("");
   const [poPdfFile, setPoPdfFile] = useState<File | null>(null);
+  const [poExtractOpen, setPoExtractOpen] = useState(false);
   const [custProductId, setCustProductId] = useState("");
   const [poQty, setPoQty] = useState("");
   const [poRate, setPoRate] = useState("");
@@ -2122,69 +2141,108 @@ export function ModuleWorkspace({
     }
   };
 
+  const updatePoLine = (key: string, patch: Partial<PoLineDraft>) => {
+    setPoLines((prev) => prev.map((line) => (line.key === key ? { ...line, ...patch } : line)));
+  };
+
   const handleCreatePO = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!hasPermission("purchases.create")) {
       toast.error("You do not have permission to create purchase orders.");
       return;
     }
-    const selectedCatalogProduct = dbProducts.find((p) => p.id === poProductId);
-    const finalPoUnit = isCustomPoUnit
-      ? customPoUnit.trim()
-      : poUnit || selectedCatalogProduct?.unit || "kg";
-    const qty = parseFloat(poQuantity);
-    const rate = parseFloat(poPrice);
-    const requiredError =
-      missingRequired([
-        { label: "Supplier", value: poSupplier },
-        { label: "Catalog product", value: poProductId },
-        {
-          label: "Product / description",
-          value: poProduct || selectedCatalogProduct?.name || "",
-        },
-        { label: "Unit", value: finalPoUnit },
-      ]) ||
-      (!Number.isFinite(qty) || qty <= 0 ? "Quantity is required (must be greater than 0)." : null) ||
-      (!Number.isFinite(rate) || rate <= 0
-        ? "Rate / unit price is required (must be greater than 0)."
-        : null);
-    if (requiredError) {
-      toast.error("Required fields missing", { description: requiredError });
+    if (!poSupplier.trim()) {
+      toast.error("Required fields missing", { description: "Supplier is required." });
       return;
     }
-    if (!selectedCatalogProduct?.id) {
-      toast.error("Select a catalog product so Logistics can add stock on arrival.");
+    if (poLines.length === 0) {
+      toast.error("Add at least one product line.");
       return;
     }
-    const productName = (poProduct.trim() || selectedCatalogProduct.name).trim();
-    const poId = suggestPurchaseOrderNumber(poCompany, String(Date.now()).slice(-2));
-    const created = await createPurchaseOrder({
-      companyId: poCompany === "all" ? "ganesh" : poCompany,
-      supplierName: poSupplier.trim(),
-      productId: selectedCatalogProduct.id,
-      productName,
-      quantity: qty,
-      unit: finalPoUnit || "units",
-      unitPrice: rate,
-      poId,
-      notes: encodePoNotes({
-        text: poRemark,
-        remark: poRemark,
-        itemName: productName,
-      }),
-      creatorName: currentUser?.name || "Suresh Rao (Accounts)",
-    });
-    setPoModal(false);
-    setPoSupplier("");
-    setPoProductId("");
-    setPoProduct("");
-    setPoProductPdfs([]);
-    setPoRemark("GST Extra");
-    setIsCustomPoUnit(false);
-    setCustomPoUnit("");
-    setPoDocTick((n) => n + 1);
-    toast.success("Purchase order created. Download/print the PDF, then mark it as sent.");
-    reloadData();
+
+    const prepared: Array<{
+      productId: string;
+      productName: string;
+      quantity: number;
+      unit: string;
+      unitPrice: number;
+    }> = [];
+    for (let i = 0; i < poLines.length; i++) {
+      const line = poLines[i]!;
+      const catalog = dbProducts.find((p) => p.id === line.productId);
+      const unit = (line.isCustomUnit ? line.customUnit.trim() : line.unit) || catalog?.unit || "kg";
+      const qty = parseFloat(line.quantity);
+      const rate = parseFloat(line.price);
+      const name = (line.productName.trim() || catalog?.name || "").trim();
+      if (!catalog?.id) {
+        toast.error(`Line ${i + 1}: select a catalog product.`);
+        return;
+      }
+      if (!name) {
+        toast.error(`Line ${i + 1}: product name is required.`);
+        return;
+      }
+      if (!unit) {
+        toast.error(`Line ${i + 1}: unit is required.`);
+        return;
+      }
+      if (!Number.isFinite(qty) || qty <= 0) {
+        toast.error(`Line ${i + 1}: quantity must be greater than 0.`);
+        return;
+      }
+      if (!Number.isFinite(rate) || rate <= 0) {
+        toast.error(`Line ${i + 1}: rate must be greater than 0.`);
+        return;
+      }
+      prepared.push({
+        productId: catalog.id,
+        productName: name,
+        quantity: qty,
+        unit,
+        unitPrice: rate,
+      });
+    }
+
+    const companyId = poCompany === "all" ? "ganesh" : poCompany;
+    const basePoId = suggestPurchaseOrderNumber(poCompany, String(Date.now()).slice(-2));
+    try {
+      for (let i = 0; i < prepared.length; i++) {
+        const item = prepared[i]!;
+        const poId =
+          prepared.length === 1 ? basePoId : `${basePoId}-L${String(i + 1).padStart(2, "0")}`;
+        await createPurchaseOrder({
+          companyId,
+          supplierName: poSupplier.trim(),
+          productId: item.productId,
+          productName: item.productName,
+          quantity: item.quantity,
+          unit: item.unit,
+          unitPrice: item.unitPrice,
+          poId,
+          notes: encodePoNotes({
+            text: poRemark,
+            remark: poRemark,
+            itemName: item.productName,
+          }),
+          creatorName: currentUser?.name || "Suresh Rao (Accounts)",
+        });
+      }
+      setPoModal(false);
+      setPoSupplier("");
+      setPoLines([newPoLine()]);
+      setPoProductPdfs([]);
+      setPoPdfPreviewLineKey(null);
+      setPoRemark("GST Extra");
+      setPoDocTick((n) => n + 1);
+      toast.success(
+        prepared.length === 1
+          ? "Purchase order created. Download/print the PDF, then mark it as sent."
+          : `${prepared.length} purchase order lines created for ${poSupplier.trim()}.`,
+      );
+      reloadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not create purchase order(s).");
+    }
   };
 
   const handleMarkPoSent = async (po: DBPurchaseOrder) => {
@@ -12063,12 +12121,11 @@ export function ModuleWorkspace({
           <SheetHeader>
             <SheetTitle>Create purchase order</SheetTitle>
             <SheetDescription>
-              Link a catalog product, download/print the PO PDF for the supplier, then mark it sent.
-              Store PO and supplier invoice PDFs in Documents. Supervisor receives stock on this
-              page (partial receive supported). Logistics does not review or receive inbound POs.
+              Add one or more products for the same supplier. Each line becomes a PO line for
+              receive / stock. Download/print PDF, mark sent, then supervisor receives by invoice.
             </SheetDescription>
           </SheetHeader>
-          <form onSubmit={handleCreatePO} className="mt-6 space-y-4 pb-12">
+          <form onSubmit={(e) => void handleCreatePO(e)} className="mt-6 space-y-4 pb-12">
             <label className="drawer-field">
               Company (Invoice To)
               <select value={poCompany} onChange={(e) => setPoCompany(e.target.value)}>
@@ -12134,152 +12191,205 @@ export function ModuleWorkspace({
                 </button>
               )}
             </label>
-            <label className="drawer-field">
-              Product / Description of Goods <span className="text-destructive">*</span>
-              <select
-                required
-                value={poProductId}
-                onChange={(e) => {
-                  const nextId = e.target.value;
-                  setPoProductId(nextId);
-                  const matched = dbProducts.find((p) => p.id === nextId);
-                  if (matched) {
-                    setPoProduct(matched.name);
-                    if (!isCustomPoUnit) setPoUnit(matched.unit || "kg");
-                    if (matched.unit_price > 0) setPoPrice(String(matched.unit_price));
-                  } else {
-                    setPoProduct("");
-                    setPoProductPdfs([]);
-                  }
-                }}
-              >
-                <option value="">Select product description…</option>
-                {dbProducts
-                  .filter(
-                    (p) =>
-                      poCompany === "all" ||
-                      p.company_id === poCompany ||
-                      p.company_id === "all",
-                  )
-                  .map((p) => (
-                    <option key={p.id || p.code} value={p.id || ""}>
-                      {p.name} · {p.code}
-                    </option>
-                  ))}
-              </select>
-              <span className="mt-1 block text-[11px] text-muted-foreground">
-                Select the catalog product. Linked analysis / COA PDFs appear below.
-              </span>
-              {poProductId && (
-                <div className="mt-2 rounded-lg border border-border bg-muted/20 px-3 py-2 space-y-2">
-                  <p className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">
-                    Product PDFs
-                  </p>
-                  {poProductPdfsLoading ? (
-                    <p className="text-[11px] text-muted-foreground">Loading PDFs…</p>
-                  ) : poProductPdfs.length === 0 ? (
-                    <p className="text-[11px] text-muted-foreground">
-                      No analysis / COA PDF linked to this product yet.
-                    </p>
-                  ) : (
-                    <ul className="space-y-1.5">
-                      {poProductPdfs.map((pdf) => (
-                        <li
-                          key={pdf.id}
-                          className="flex flex-wrap items-center justify-between gap-2 text-[11px]"
-                        >
-                          <span className="min-w-0 truncate font-semibold text-foreground">
-                            {pdf.coa_file_name || `COA · ${pdf.batch_number}`}
-                            <span className="ml-1 font-normal text-muted-foreground">
-                              · batch {pdf.batch_number}
-                            </span>
-                          </span>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            className="h-7 gap-1 px-2 text-[10px] shrink-0"
-                            disabled={poPdfBusyId === pdf.id}
-                            onClick={() => void openPoProductPdf(pdf.id)}
-                          >
-                            <Eye className="size-3" />
-                            Open PDF
-                          </Button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              )}
-            </label>
-            <div className="grid grid-cols-3 gap-3">
-              <label className="drawer-field">
-                Quantity <span className="text-destructive">*</span>
-                <input
-                  type="number"
-                  required
-                  value={poQuantity}
-                  onChange={(e) => setPoQuantity(e.target.value)}
-                />
-              </label>
-              <label className="drawer-field">
-                Unit <span className="text-destructive">*</span>
-                <select
-                  value={isCustomPoUnit ? "custom" : poUnit}
-                  onChange={(e) => {
-                    if (e.target.value === "custom") {
-                      setIsCustomPoUnit(true);
-                      setCustomPoUnit("");
-                    } else {
-                      setIsCustomPoUnit(false);
-                      setPoUnit(e.target.value);
-                    }
-                  }}
+
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-bold uppercase tracking-wide text-muted-foreground">
+                  Items ({poLines.length})
+                </p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-8 gap-1.5 text-xs font-semibold"
+                  onClick={() => setPoLines((prev) => [...prev, newPoLine()])}
                 >
-                  {PRESET_UNITS.map((u) => (
-                    <option key={u.value} value={u.value}>
-                      {u.label}
-                    </option>
-                  ))}
-                  <option value="custom">+ Custom Unit...</option>
-                </select>
-                {isCustomPoUnit && (
-                  <div className="mt-1 flex items-center gap-1.5 animate-in fade-in">
-                    <input
-                      type="text"
-                      required
-                      value={customPoUnit}
-                      onChange={(e) => {
-                        setCustomPoUnit(e.target.value);
-                        setPoUnit(e.target.value);
-                      }}
-                      placeholder="e.g. rolls, bundles"
-                      className="w-full text-xs font-semibold h-8 px-2.5 rounded border border-primary bg-background focus:ring-1 focus:ring-primary"
-                      autoFocus
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsCustomPoUnit(false);
-                        setPoUnit("kg");
-                      }}
-                      className="text-[10px] font-bold text-muted-foreground hover:text-foreground px-1.5 py-1 rounded border border-border bg-muted/40 cursor-pointer shrink-0"
-                    >
-                      Cancel
-                    </button>
+                  <Plus className="size-3.5" />
+                  Add item
+                </Button>
+              </div>
+
+              {poLines.map((line, index) => {
+                const lineTotal =
+                  (Number(line.quantity) || 0) * (Number(line.price) || 0);
+                return (
+                  <div
+                    key={line.key}
+                    className="rounded-xl border border-border bg-muted/15 p-3 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[12px] font-bold text-foreground">Item {index + 1}</p>
+                      {poLines.length > 1 && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 px-2 text-xs text-destructive hover:text-destructive"
+                          onClick={() =>
+                            setPoLines((prev) => prev.filter((l) => l.key !== line.key))
+                          }
+                        >
+                          <Trash2 className="size-3.5 mr-1" />
+                          Remove
+                        </Button>
+                      )}
+                    </div>
+
+                    <label className="drawer-field">
+                      Product / Description of Goods <span className="text-destructive">*</span>
+                      <select
+                        required
+                        value={line.productId}
+                        onChange={(e) => {
+                          const nextId = e.target.value;
+                          const matched = dbProducts.find((p) => p.id === nextId);
+                          setPoPdfPreviewLineKey(line.key);
+                          updatePoLine(line.key, {
+                            productId: nextId,
+                            productName: matched?.name || "",
+                            unit: matched?.unit || line.unit || "kg",
+                            isCustomUnit: false,
+                            customUnit: "",
+                            price:
+                              matched && matched.unit_price > 0
+                                ? String(matched.unit_price)
+                                : line.price,
+                          });
+                          if (!matched) setPoProductPdfs([]);
+                        }}
+                      >
+                        <option value="">Select product description…</option>
+                        {dbProducts
+                          .filter(
+                            (p) =>
+                              poCompany === "all" ||
+                              p.company_id === poCompany ||
+                              p.company_id === "all",
+                          )
+                          .map((p) => (
+                            <option key={p.id || p.code} value={p.id || ""}>
+                              {p.name} · {p.code}
+                            </option>
+                          ))}
+                      </select>
+                    </label>
+
+                    {line.productId &&
+                      (poPdfPreviewLineKey === line.key ||
+                        (!poPdfPreviewLineKey && index === 0)) && (
+                        <div className="rounded-lg border border-border bg-background/80 px-3 py-2 space-y-2">
+                          <p className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">
+                            Product PDFs
+                          </p>
+                          {poProductPdfsLoading ? (
+                            <p className="text-[11px] text-muted-foreground">Loading PDFs…</p>
+                          ) : poProductPdfs.length === 0 ? (
+                            <p className="text-[11px] text-muted-foreground">
+                              No analysis / COA PDF linked to this product yet.
+                            </p>
+                          ) : (
+                            <ul className="space-y-1.5">
+                              {poProductPdfs.map((pdf) => (
+                                <li
+                                  key={pdf.id}
+                                  className="flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                                >
+                                  <span className="min-w-0 truncate font-semibold text-foreground">
+                                    {pdf.coa_file_name || `COA · ${pdf.batch_number}`}
+                                    <span className="ml-1 font-normal text-muted-foreground">
+                                      · batch {pdf.batch_number}
+                                    </span>
+                                  </span>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 gap-1 px-2 text-[10px] shrink-0"
+                                    disabled={poPdfBusyId === pdf.id}
+                                    onClick={() => void openPoProductPdf(pdf.id)}
+                                  >
+                                    <Eye className="size-3" />
+                                    Open PDF
+                                  </Button>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      )}
+
+                    <div className="grid grid-cols-3 gap-3">
+                      <label className="drawer-field">
+                        Quantity <span className="text-destructive">*</span>
+                        <input
+                          type="number"
+                          required
+                          min="0.001"
+                          step="any"
+                          value={line.quantity}
+                          onChange={(e) => updatePoLine(line.key, { quantity: e.target.value })}
+                        />
+                      </label>
+                      <label className="drawer-field">
+                        Unit <span className="text-destructive">*</span>
+                        <select
+                          value={line.isCustomUnit ? "custom" : line.unit}
+                          onChange={(e) => {
+                            if (e.target.value === "custom") {
+                              updatePoLine(line.key, { isCustomUnit: true, customUnit: "" });
+                            } else {
+                              updatePoLine(line.key, {
+                                isCustomUnit: false,
+                                unit: e.target.value,
+                              });
+                            }
+                          }}
+                        >
+                          {PRESET_UNITS.map((u) => (
+                            <option key={u.value} value={u.value}>
+                              {u.label}
+                            </option>
+                          ))}
+                          <option value="custom">+ Custom Unit...</option>
+                        </select>
+                        {line.isCustomUnit && (
+                          <input
+                            type="text"
+                            required
+                            value={line.customUnit}
+                            onChange={(e) =>
+                              updatePoLine(line.key, {
+                                customUnit: e.target.value,
+                                unit: e.target.value,
+                              })
+                            }
+                            placeholder="e.g. rolls"
+                            className="mt-1 w-full text-xs font-semibold h-8 px-2.5 rounded border border-primary bg-background"
+                          />
+                        )}
+                      </label>
+                      <label className="drawer-field">
+                        Rate / Unit Price <span className="text-destructive">*</span>
+                        <input
+                          type="number"
+                          required
+                          min="0.01"
+                          step="any"
+                          value={line.price}
+                          onChange={(e) => updatePoLine(line.key, { price: e.target.value })}
+                        />
+                      </label>
+                    </div>
+                    {lineTotal > 0 && (
+                      <p className="text-[11px] font-semibold text-muted-foreground text-right">
+                        Line total ₹{lineTotal.toLocaleString("en-IN")}
+                      </p>
+                    )}
                   </div>
-                )}
-              </label>
-              <label className="drawer-field">
-                Rate / Unit Price <span className="text-destructive">*</span>
-                <input
-                  type="number"
-                  required
-                  value={poPrice}
-                  onChange={(e) => setPoPrice(e.target.value)}
-                />
-              </label>
+                );
+              })}
             </div>
+
             <label className="drawer-field">
               Remarks
               <input
@@ -12288,8 +12398,22 @@ export function ModuleWorkspace({
                 placeholder="GST Extra"
               />
             </label>
-            <Button type="submit" className="w-full mt-6">
-              Create purchase order
+            {poLines.length > 0 && (
+              <p className="text-xs font-semibold text-foreground text-right">
+                Order total ₹
+                {poLines
+                  .reduce(
+                    (sum, line) =>
+                      sum + (Number(line.quantity) || 0) * (Number(line.price) || 0),
+                    0,
+                  )
+                  .toLocaleString("en-IN")}
+              </p>
+            )}
+            <Button type="submit" className="w-full mt-2">
+              {poLines.length > 1
+                ? `Create purchase order (${poLines.length} items)`
+                : "Create purchase order"}
             </Button>
           </form>
         </SheetContent>
@@ -13555,6 +13679,25 @@ export function ModuleWorkspace({
         </SheetContent>
       </Sheet>
 
+      <CustomerPoExtractReviewSheet
+        open={poExtractOpen}
+        onOpenChange={setPoExtractOpen}
+        file={poPdfFile}
+        actorRole={currentUser?.role as RoleType | undefined}
+        companyId={company === "all" ? "asian" : company}
+        products={dbProducts}
+        customers={dbCustomers}
+        preferredCustomerId={poCustomerId}
+        onConfirmed={(result) => {
+          setPoNumber(result.poNumber);
+          if (result.poDate) setPoDate(result.poDate);
+          if (result.productId) setCustProductId(result.productId);
+          if (result.quantity) setPoQty(result.quantity);
+          if (result.rate) setPoRate(result.rate);
+          if (result.customerId) setPoCustomerId(result.customerId);
+        }}
+      />
+
       {/* NEW CUSTOMER PO / VERBAL ORDER SHEET */}
       <Sheet open={poSheetOpen} onOpenChange={setPoSheetOpen}>
         <SheetContent className="w-full sm:max-w-lg overflow-y-auto">
@@ -13635,6 +13778,7 @@ export function ModuleWorkspace({
                     : "Raise the sales invoice from Accounts when ready.",
                 });
                 setPoSheetOpen(false);
+                setPoExtractOpen(false);
                 setPoCustomerId("");
                 setPoNumber("");
                 setPoDate("");
@@ -13689,8 +13833,18 @@ export function ModuleWorkspace({
                   <input
                     type="file"
                     accept="application/pdf,image/*"
-                    onChange={(e) => setPoPdfFile(e.target.files?.[0] || null)}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0] || null;
+                      setPoPdfFile(file);
+                      if (file) setPoExtractOpen(true);
+                      e.target.value = "";
+                    }}
                   />
+                  {poPdfFile && (
+                    <span className="mt-1 block text-[11px] text-muted-foreground">
+                      Attached: {poPdfFile.name}
+                    </span>
+                  )}
                 </label>
               </>
             )}

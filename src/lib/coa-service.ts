@@ -44,9 +44,14 @@ function canImportCoa(role: RoleType | undefined) {
   return role === "super_admin" || role === "supervisor";
 }
 
-/** OCR/read-only — Accounts may extract invoice fields from Documents uploads. */
+/** OCR/read-only — Accounts/Sales may extract invoice & Customer PO fields. */
 function canExtractDocument(role: RoleType | undefined) {
-  return role === "super_admin" || role === "supervisor" || role === "accounts";
+  return (
+    role === "super_admin" ||
+    role === "supervisor" ||
+    role === "accounts" ||
+    role === "sales"
+  );
 }
 
 function normalizeProductKey(name: string) {
@@ -270,7 +275,10 @@ function isVercelRuntime() {
 }
 
 /** Default COA OCR: PDF text always; Node Tesseract only on local/dev (not Vercel). */
-async function extractWithLocalOcr(bytes: Buffer, mimeType: string): Promise<CoaExtraction | null> {
+async function extractWithLocalOcr(
+  bytes: Buffer,
+  mimeType: string,
+): Promise<{ extraction: CoaExtraction; text: string } | null> {
   if (mimeType === "application/pdf") {
     let text = "";
     try {
@@ -288,7 +296,7 @@ async function extractWithLocalOcr(bytes: Buffer, mimeType: string): Promise<Coa
     }
     if (!text.trim()) return null;
     const extraction = finalizeCoaExtraction(heuristicExtractFromText(text), text);
-    return extractionHasSignal(extraction) ? extraction : null;
+    return extractionHasSignal(extraction) ? { extraction, text } : { extraction: emptyCoaExtraction(), text };
   }
 
   if (!mimeType.startsWith("image/")) return null;
@@ -322,7 +330,8 @@ async function extractWithLocalOcr(bytes: Buffer, mimeType: string): Promise<Coa
     }
     extraction = mergeCoaExtractions(extraction, heuristicExtractFromText(corpus));
     extraction = finalizeCoaExtraction(extraction, corpus);
-    return extractionHasSignal(extraction) ? extraction : null;
+    if (!extractionHasSignal(extraction) && !corpus.trim()) return null;
+    return { extraction, text: corpus };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     console.warn("COA local OCR failed:", message);
@@ -363,12 +372,13 @@ export const extractCoaDocument = createServerFn({ method: "POST" })
     try {
       let extraction: CoaExtraction | null = null;
       let engine: "browser" | "local" | "ai" | "empty" = "empty";
+      let sourceText = (data.ocrText || "").trim();
 
       // Prefer client-provided OCR text (works on hosted sites).
-      if (data.ocrText && data.ocrText.trim()) {
+      if (sourceText) {
         extraction = finalizeCoaExtraction(
-          heuristicExtractFromText(data.ocrText),
-          data.ocrText,
+          heuristicExtractFromText(sourceText),
+          sourceText,
         );
         if (extractionHasSignal(extraction)) engine = "browser";
         else extraction = null;
@@ -376,8 +386,12 @@ export const extractCoaDocument = createServerFn({ method: "POST" })
 
       // Server fallback for PDFs / when browser OCR was empty.
       if (!extraction) {
-        extraction = await extractWithLocalOcr(bytes, mime);
-        if (extraction) engine = "local";
+        const local = await extractWithLocalOcr(bytes, mime);
+        if (local) {
+          extraction = local.extraction;
+          if (local.text.trim()) sourceText = local.text;
+          engine = "local";
+        }
       }
 
       // Optional cloud boost only when a key exists and local left critical gaps.
@@ -407,6 +421,8 @@ export const extractCoaDocument = createServerFn({ method: "POST" })
         extraction,
         engine,
         previewMime: mime,
+        /** Full OCR / PDF text — used by Customer PO and Documents field mapping. */
+        text: sourceText || null,
         warning:
           engine === "empty"
             ? isVercelRuntime() && mime.startsWith("image/")

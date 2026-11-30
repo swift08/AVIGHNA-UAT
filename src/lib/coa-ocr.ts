@@ -231,6 +231,209 @@ export function extractPurchaseInvoiceRefs(text: string): {
   };
 }
 
+/** Canonical product label for common Tally / Ambuja PO item names. */
+function normalizeCustomerPoProductName(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  let name = raw
+    .replace(/\s+/g, " ")
+    .replace(/\bHSN\b.*$/i, "")
+    .replace(/\b\d{6,8}\b.*$/, "")
+    .trim();
+  if (!name) return null;
+  if (/malto\s*dextrin|maltodextrin|sunmalt/i.test(name)) {
+    return "Sunmalt (Maltodextrin)";
+  }
+  if (/dextrose/i.test(name)) {
+    return /ip/i.test(name) ? "Dextrose Anhydrous – IP Grade" : "Dextrose Anhydrous";
+  }
+  return name;
+}
+
+/**
+ * Customer / Tally PO header fields from OCR / PDF text.
+ * Tuned for Tally “Purchase Order” layout (Voucher No, Reference No. & Date,
+ * Dated, Description of Goods, Quantity Kg, Rate, Invoice To).
+ */
+export function extractCustomerPoFields(text: string): {
+  poNumber: CoaField;
+  poDate: CoaField;
+  productName: CoaField;
+  quantity: CoaField;
+  rate: CoaField;
+  customerName: CoaField;
+} {
+  if (!text.trim()) {
+    return {
+      poNumber: emptyField(),
+      poDate: emptyField(),
+      productName: emptyField(),
+      quantity: emptyField(),
+      rate: emptyField(),
+      customerName: emptyField(),
+    };
+  }
+  const corpus = text.replace(/\r/g, "\n");
+  const pick = (re: RegExp, confidence = 0.75): CoaField => {
+    const match = corpus.match(re);
+    return match?.[1]
+      ? {
+          value: match[1].trim().replace(/\s+/g, " ").replace(/[.:]+$/, ""),
+          confidence,
+        }
+      : emptyField();
+  };
+
+  // Prefer Tally "Reference No. & Date" (e.g. GI/PO/55/26-27) over bare Voucher No.
+  let poNumber = pick(
+    /(?:reference\s*no\.?\s*(?:&|and)?\s*date|ref\.?\s*no\.?)\s*[:.\-]?\s*([A-Za-z0-9][A-Za-z0-9/.\-]{2,40})/i,
+    0.95,
+  );
+  if (!poNumber.value) {
+    poNumber = pick(
+      /\b([A-Z]{1,4}\s*\/\s*PO\s*\/\s*\d{1,6}\s*\/\s*\d{2}\s*-\s*\d{2})\b/i,
+      0.92,
+    );
+  }
+  if (!poNumber.value) {
+    poNumber = pick(
+      /(?:purchase\s*order\s*(?:no\.?|number|#)|p\.?\s*o\.?\s*(?:no\.?|number|#)|customer\s*po\s*(?:no\.?|number|#)|voucher\s*no\.?|po\s*(?:no\.?|number|#))\s*[:.\-]?\s*([A-Za-z0-9][A-Za-z0-9/.\-]{1,40})/i,
+      0.9,
+    );
+  }
+  if (!poNumber.value) {
+    poNumber = pick(/\bPO[\s\-#:]*([A-Za-z0-9][A-Za-z0-9/.\-]{2,30})\b/i, 0.7);
+  }
+
+  // Tally "Dated :" 17-Nov-26
+  let poDate = pick(
+    /(?:\bdated\b|purchase\s*order\s*date|p\.?\s*o\.?\s*date|po\s*date|order\s*date)\s*[:.\-]?\s*(\d{1,2}[-./\s][A-Za-z]{3}[-./\s]\d{2,4}|\d{1,2}[-./]\d{1,2}[-./]\d{2,4}|\d{4}-\d{2}-\d{2})/i,
+    0.9,
+  );
+  const poDateIso = normalizeDateValue(poDate.value);
+  if (poDateIso) poDate = { value: poDateIso, confidence: Math.max(poDate.confidence, 0.9) };
+
+  const looksLikeTableHeader = (value: string | null | undefined) =>
+    !value
+      ? true
+      : /\b(hsn|sac|quantity|qty|rate|amount|due\s*on|per|sl\.?\s*no)\b/i.test(value);
+
+  // Known catalog items first (robust against Tally column-header OCR noise).
+  let productName = pick(
+    /\b(malto\s*dextrin(?:\s*powder)?|sunmalt(?:\s*\(?\s*maltodextrin\s*\)?)?|dextrose\s*anhydrous(?:\s*[–-]?\s*ip\s*grade)?)\b/i,
+    0.92,
+  );
+  if (!productName.value) {
+    productName = pick(
+      /(?:description\s*of\s*goods|particulars|item\s*description|product\s*name|item\s*name|material\s*name)\s*[:.\-]?\s*([^\n\r]{3,80})/i,
+      0.85,
+    );
+    if (looksLikeTableHeader(productName.value)) productName = emptyField();
+  }
+  // Next non-header line after Description of Goods (common when OCR splits the table).
+  if (!productName.value) {
+    const afterDesc = corpus.match(
+      /description\s*of\s*goods[^\n]*\n+\s*([A-Za-z][^\n\r]{2,80})/i,
+    );
+    if (afterDesc?.[1] && !looksLikeTableHeader(afterDesc[1])) {
+      productName = {
+        value: afterDesc[1].trim().replace(/\s+/g, " "),
+        confidence: 0.85,
+      };
+    }
+  }
+  if (!productName.value) {
+    const heur = heuristicExtractFromText(corpus);
+    if (heur.productName.value && !looksLikeTableHeader(heur.productName.value)) {
+      productName = heur.productName;
+    }
+  }
+  const canonicalProduct = normalizeCustomerPoProductName(productName.value);
+  if (canonicalProduct) {
+    productName = {
+      value: canonicalProduct,
+      confidence: Math.max(productName.confidence, 0.85),
+    };
+  }
+
+  // Tally line: 25,000.000 Kg  57.00  Kg  14,25,000.00
+  const tallyLine = corpus.match(
+    /([0-9]{1,3}(?:,[0-9]{2,3})+(?:\.\d+)?|[0-9]+(?:\.\d+)?)\s*(kg|KG|MT)\s+([0-9]+(?:\.\d{1,2})?)\s*(?:kg|KG|MT|nos?)?\s+(?:₹|rs\.?)?\s*([0-9]{1,3}(?:,[0-9]{2,3})+(?:\.\d{1,2})?|[0-9]+(?:\.\d{1,2})?)/i,
+  );
+
+  // Tally qty: 25,000.000 Kg  or  Total  25,000.000 Kg
+  let quantity = emptyField();
+  if (tallyLine?.[1]) {
+    quantity = { value: tallyLine[1], confidence: 0.9 };
+  }
+  if (!quantity.value) {
+    quantity = pick(
+      /(?:\btotal\b[^\n]{0,60})?(?:\bqty\.?|\bquantity)\s*[:.\-]?\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.\d+)?|[0-9]+(?:\.\d+)?)\s*(MT|kg|KG|nos?|bags?|pcs?|quintal|qtl)?/i,
+      0.85,
+    );
+  }
+  if (!quantity.value) {
+    quantity = pick(/([0-9]{1,3}(?:,[0-9]{2,3})+(?:\.\d+)?)\s*(kg|KG|MT)\b/i, 0.8);
+  }
+  if (!quantity.value) {
+    const heur = heuristicExtractFromText(corpus);
+    const resolved = resolvedReceiveQuantity(heur);
+    if (resolved.quantity > 0) {
+      quantity = { value: String(resolved.quantity), confidence: 0.7 };
+    }
+  }
+  if (quantity.value) {
+    const qn = parseQuantityNumber(quantity.value);
+    if (qn > 0) quantity = { value: String(qn), confidence: Math.max(quantity.confidence, 0.85) };
+  }
+
+  // Rate column: 57.00  (often near "per" / Kg)
+  let rate = emptyField();
+  if (tallyLine?.[3]) {
+    rate = { value: tallyLine[3], confidence: 0.9 };
+  }
+  if (!rate.value) {
+    rate = pick(
+      /(?:\brate\b|\bunit\s*rate\b|\bunit\s*price\b|\bprice\b)\s*(?:\/|per)?\s*(?:kg|mt|nos?|unit)?\s*[:.\-]?\s*(?:₹|rs\.?|inr)?\s*([0-9][0-9,]*(?:\.\d{1,2})?)/i,
+      0.85,
+    );
+  }
+  if (!rate.value) {
+    const row = corpus.match(
+      /([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.\d+)?)\s*(?:kg|KG|MT)\s+([0-9]+(?:\.\d{1,2})?)/i,
+    );
+    if (row?.[2]) rate = { value: row[2], confidence: 0.8 };
+  }
+  if (!rate.value) {
+    const amount = extractInvoiceAmountFromText(corpus);
+    const qtyNum = parseQuantityNumber(quantity.value);
+    const amtNum = parseQuantityNumber(amount.value);
+    if (qtyNum > 0 && amtNum > 0) {
+      rate = {
+        value: String(Math.round((amtNum / qtyNum) * 100) / 100),
+        confidence: 0.55,
+      };
+    }
+  }
+  if (rate.value) {
+    const rn = parseQuantityNumber(rate.value);
+    if (rn > 0) rate = { value: String(rn), confidence: Math.max(rate.confidence, 0.8) };
+  }
+
+  // Buyer / Invoice To (customer on inbound Customer PO; may be own firm on outbound PO)
+  let customerName = pick(
+    /(?:invoice\s*to|bill\s*to|buyer|customer|consignee|ship\s*to|party\s*name)\s*[:.\-]?\s*([A-Z0-9][^\n\r]{2,80})/i,
+    0.8,
+  );
+  if (!customerName.value) {
+    customerName = pick(
+      /^\s*((?:[A-Z][A-Za-z0-9.&'\-]+\s+){0,4}(?:INC\.?|LLP|LTD\.?|LIMITED|PVT\.?\s*LTD\.?))\s*$/m,
+      0.55,
+    );
+  }
+
+  return { poNumber, poDate, productName, quantity, rate, customerName };
+}
+
 /** Parse invoice ₹ amount from OCR / PDF text (Tally purchase invoices, tax invoices). */
 export function extractInvoiceAmountFromText(text: string): CoaField {
   if (!text.trim()) return { value: null, confidence: 0 };
@@ -264,10 +467,35 @@ export function extractInvoiceAmountFromText(text: string): CoaField {
 
 export function normalizeDateValue(raw: string | null | undefined): string | null {
   if (!raw) return null;
-  const text = raw.trim();
+  const text = raw.trim().replace(/\s+/g, " ");
   if (!text) return null;
   const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (iso) return text;
+  // Tally style: 17-Nov-26 / 17 Nov 2026
+  const dMonY = text.match(
+    /^(\d{1,2})[\/\-.\s]+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\/\-.\s]+(\d{2,4})$/i,
+  );
+  if (dMonY) {
+    const months: Record<string, string> = {
+      jan: "01",
+      feb: "02",
+      mar: "03",
+      apr: "04",
+      may: "05",
+      jun: "06",
+      jul: "07",
+      aug: "08",
+      sep: "09",
+      oct: "10",
+      nov: "11",
+      dec: "12",
+    };
+    const day = dMonY[1]!.padStart(2, "0");
+    const month = months[dMonY[2]!.slice(0, 3).toLowerCase()] || "01";
+    let year = dMonY[3]!;
+    if (year.length === 2) year = `20${year}`;
+    return `${year}-${month}-${day}`;
+  }
   const dmy = text.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})$/);
   if (dmy) {
     const day = dmy[1]!.padStart(2, "0");
