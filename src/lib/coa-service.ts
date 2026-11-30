@@ -374,8 +374,27 @@ export const extractCoaDocument = createServerFn({ method: "POST" })
       let engine: "browser" | "local" | "ai" | "empty" = "empty";
       let sourceText = (data.ocrText || "").trim();
 
-      // Prefer client-provided OCR text (works on hosted sites).
-      if (sourceText) {
+      // PDFs: always run server pdf-parse. Hosted pdf.js often returns weak/partial
+      // text that still "has signal" and previously blocked the good server extract.
+      if (mime === "application/pdf") {
+        const local = await extractWithLocalOcr(bytes, mime);
+        if (local?.text.trim()) {
+          const localText = local.text.trim();
+          // Prefer server PDF text unless browser text is clearly longer and richer.
+          if (
+            !sourceText ||
+            localText.length >= sourceText.length * 0.8 ||
+            localText.length > sourceText.length + 40
+          ) {
+            sourceText = localText;
+            extraction = local.extraction;
+            engine = "local";
+          }
+        }
+      }
+
+      // Prefer client-provided OCR text for images (works on hosted sites).
+      if (!extraction && sourceText) {
         extraction = finalizeCoaExtraction(
           heuristicExtractFromText(sourceText),
           sourceText,
@@ -384,14 +403,21 @@ export const extractCoaDocument = createServerFn({ method: "POST" })
         else extraction = null;
       }
 
-      // Server fallback for PDFs / when browser OCR was empty.
-      if (!extraction) {
+      // Server fallback for images / when browser OCR was empty.
+      if (!extraction && mime !== "application/pdf") {
         const local = await extractWithLocalOcr(bytes, mime);
         if (local) {
           extraction = local.extraction;
           if (local.text.trim()) sourceText = local.text;
           engine = "local";
         }
+      }
+      if (!extraction && mime === "application/pdf" && sourceText) {
+        extraction = finalizeCoaExtraction(
+          heuristicExtractFromText(sourceText),
+          sourceText,
+        );
+        if (extractionHasSignal(extraction) && engine === "empty") engine = "local";
       }
 
       // Optional cloud boost only when a key exists and local left critical gaps.

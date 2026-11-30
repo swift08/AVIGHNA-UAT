@@ -219,6 +219,11 @@ export async function readCustomerPoFromFile(opts: {
     let sourceText = ocrText;
     let serverExtraction: Awaited<ReturnType<typeof extractCoaDocument>> | null = null;
     try {
+      // For PDFs, do not send weak browser text — it blocked server pdf-parse on Vercel.
+      const browserLooksStrong =
+        Boolean(ocrText.trim()) &&
+        Boolean(extractCustomerPoFields(ocrText).poNumber.value) &&
+        Boolean(extractCustomerPoFields(ocrText).customerName.value);
       const res = await extractCoaDocument({
         data: {
           actorRole,
@@ -226,7 +231,13 @@ export async function readCustomerPoFromFile(opts: {
           mimeType,
           base64: encoded,
           companyId: companyId === "all" ? "asian" : companyId,
-          ...(ocrText.trim() ? { ocrText } : {}),
+          ...(isPdfFile(file)
+            ? browserLooksStrong
+              ? { ocrText }
+              : {}
+            : ocrText.trim()
+              ? { ocrText }
+              : {}),
         },
       });
       serverExtraction = res;
@@ -244,53 +255,24 @@ export async function readCustomerPoFromFile(opts: {
 
     const res = serverExtraction;
     const serverText = res?.ok && res.text?.trim() ? res.text.trim() : "";
-    // Prefer server PDF text when browser extract is empty/short, or when browser
-    // text does not yield a PO number (common on hosted pdf.js builds).
-    if (serverText) {
-      const browserWeak =
-        sourceText.trim().length < 120 ||
-        !extractCustomerPoFields(sourceText).poNumber.value;
-      if (browserWeak || serverText.length > sourceText.trim().length + 40) {
-        sourceText = serverText;
-      }
+    // Always prefer server PDF text when present — it is more reliable on Vercel.
+    if (serverText && (isPdfFile(file) || serverText.length > sourceText.trim().length)) {
+      sourceText = serverText;
     }
 
     let fields = extractCustomerPoFields(sourceText || ocrText || "");
     fields = applyCustomerPoFileNameHints(fields, file.name);
 
-    // Only borrow COA heuristics when the PO parser already found a real product line.
-    // Otherwise hosted COA fallback invents junk (e.g. rate "2") and hides PO fields.
-    const poHasSignal = Boolean(
-      fields.poNumber.value || fields.productName.value || fields.quantity.value,
-    );
-    if (res?.ok && poHasSignal) {
-      if (!fields.productName.value && res.extraction.productName.value) {
-        fields.productName = res.extraction.productName;
-      }
-      if (!fields.quantity.value) {
-        const q =
-          parseQuantityNumber(res.extraction.dispatchQuantity.value) ||
-          parseQuantityNumber(res.extraction.batchQuantity.value);
-        if (q >= 10 && q <= 500000) fields.quantity = { value: String(q), confidence: 0.7 };
-      }
-      if (!fields.poDate.value && res.extraction.invoiceDate.value) {
-        const iso = normalizeDateValue(res.extraction.invoiceDate.value);
-        fields.poDate = {
-          value: iso || res.extraction.invoiceDate.value,
-          confidence: res.extraction.invoiceDate.confidence,
-        };
-      }
-      if (!fields.rate.value && res.extraction.invoiceAmount.value) {
-        const amount = parseQuantityNumber(res.extraction.invoiceAmount.value);
-        const qty = parseQuantityNumber(fields.quantity.value);
-        if (amount > 0 && qty >= 10) {
-          const derived = Math.round((amount / qty) * 100) / 100;
-          if (derived >= 5 && derived < 50000) {
-            fields.rate = { value: String(derived), confidence: 0.55 };
-          }
-        }
+    // Drop junk rates (hosted COA/heuristics sometimes invent "2" from "2ND PHASE").
+    {
+      const rateNum = parseQuantityNumber(fields.rate.value);
+      const qtyNum = parseQuantityNumber(fields.quantity.value);
+      if (rateNum > 0 && rateNum < 5 && qtyNum >= 50) {
+        fields.rate = { value: null, confidence: 0 };
       }
     }
+
+    // Do not merge COA invoice heuristics into Customer PO fields — they invent junk rates.
 
     const product = matchProduct(products, fields.productName.value);
     const customer =

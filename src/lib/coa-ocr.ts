@@ -546,6 +546,13 @@ export function extractCustomerPoFields(text: string): {
     /(?:Purchase\s*Order\s*Date|Order\s*Date|P\.?\s*O\.?\s*Date|PO\s*Date|Dated|Date)\s*[:.\-]?\s*(\d{1,2}[./\-]\d{1,2}[./\-]\d{2,4}|\d{1,2}[-./\s][A-Za-z]{3}[-./\s]\d{2,4})/i,
     0.92,
   );
+  // Navkar / ERP: value BEFORE label — "18-11-2026 PO Date :"
+  if (!poDate.value) {
+    poDate = pick(
+      /(\d{1,2}[./\-]\d{1,2}[./\-]\d{2,4})\s*PO\s*Date\s*:/i,
+      0.94,
+    );
+  }
   if (!poDate.value) {
     poDate = pick(
       /\b(\d{1,2}[./\-]\d{1,2}[./\-]\d{2,4})\b/,
@@ -887,6 +894,15 @@ export function extractCustomerPoFields(text: string): {
         value: String(parseQuantityNumber(totalVal[1])),
         confidence: 0.85,
       };
+    }
+  }
+
+  // Reject junk rates like "2" from "2ND PHASE" when order qty is a bulk bag/kg line.
+  {
+    const rn = parseQuantityNumber(rate.value);
+    const qn = parseQuantityNumber(quantity.value);
+    if (rn > 0 && rn < 5 && qn >= 50) {
+      rate = emptyField();
     }
   }
 
