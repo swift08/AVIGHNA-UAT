@@ -5,6 +5,8 @@ import {
   extractTallyInvoiceLineFields,
   fieldStatus,
   heuristicExtractFromText,
+  invoiceProductMatchesPoProduct,
+  normalizeCustomerPoProductName,
   normalizeDateValue,
   resolvedReceiveQuantity,
 } from "@/lib/coa-ocr";
@@ -94,6 +96,47 @@ CVFL/26-27/1377  dt.
 `);
     expect(noEway.invoiceNumber.value).toBe("CVFL/26-27/1377");
     expect(noEway.ewayBillNumber.value).toBeNull();
+
+    // Trailing junk after spaced invoice+e-way (glued PDF text)
+    const trailing = extractPurchaseInvoiceRefs(
+      "Invoice No. e-Way Bill No. MH0026113992 232330552894 Supplier Invoice No. & Date.",
+    );
+    expect(trailing.invoiceNumber.value).toBe("MH0026113992");
+    expect(trailing.ewayBillNumber.value).toBe("232330552894");
+  });
+
+  it("extracts Bill-from manufacturer and Buyer’s Order reference", () => {
+    const mh = extractPurchaseInvoiceRefs(`
+Supplier (Bill from)
+Doehler India Private Limited
+Plot No.3,Survey No.285,Raisoni Indl Park,
+Invoice No. e-Way Bill No.
+MH0026113992 232330552894
+Supplier Invoice No. & Date.
+MH0026113992
+dt. 16-Nov-26
+Buyer’s Order No.
+GI/PO/53/26-27
+`);
+    expect(mh.manufacturerName.value).toMatch(/Doehler India/i);
+    expect(mh.referenceNumber.value).toBe("GI/PO/53/26-27");
+    expect(mh.invoiceNumber.value).toBe("MH0026113992");
+
+    const cvfl = extractPurchaseInvoiceRefs(`
+Supplier (Bill from)
+CONFLUENCE VALLEY FLAVOURS PRIVATE LIMITED
+Formerly Akras Flavours India Private Limited),
+Invoice No.
+CVFL/26-27/1377
+Supplier Invoice No. & Date.
+CVFL/26-27/1377 dt.
+30-Oct-26
+Buyer’s Order No.
+AA/PO/A24/26-27
+`);
+    expect(cvfl.manufacturerName.value).toMatch(/CONFLUENCE VALLEY/i);
+    expect(cvfl.referenceNumber.value).toBe("AA/PO/A24/26-27");
+    expect(cvfl.invoiceNumber.value).toBe("CVFL/26-27/1377");
   });
 
   it("reads glued Tally purchase invoices (MH / CHN / CVFL layouts)", () => {
@@ -125,5 +168,37 @@ Total ī3,54,176.87330 Pouch
     expect(chn.quantity.value).toBe("330");
     expect(chn.invoiceAmount.value).toBe("354176.87");
     expect(chn.batchNumber.value).toMatch(/3831839/);
+  });
+
+  it("fills header fields from real Tally purchase invoice dumps", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const mh = readFileSync(
+      resolve("tmp-invoices/Purchase_MH0026113992 (1).pdf.txt"),
+      "utf8",
+    );
+    const refs = extractPurchaseInvoiceRefs(mh);
+    expect(refs.invoiceNumber.value).toBe("MH0026113992");
+    expect(refs.ewayBillNumber.value).toBe("232330552894");
+    expect(refs.manufacturerName.value).toMatch(/Doehler India/i);
+    expect(refs.referenceNumber.value).toBe("GI/PO/53/26-27");
+  });
+
+  it("flags invoice product when it does not match the PO product", () => {
+    expect(normalizeCustomerPoProductName("Maltodextrine Powder")).toBe(
+      "Sunmalt (Maltodextrin)",
+    );
+    expect(normalizeCustomerPoProductName("Dextrose Monohydrate")).toBe(
+      "Dextrose Monohydrate",
+    );
+    expect(
+      invoiceProductMatchesPoProduct("Dextrose Monohydrate", "Maltodextrine Powder"),
+    ).toBe(false);
+    expect(
+      invoiceProductMatchesPoProduct("Sunmalt (Maltodextrin)", "Maltodextrine Powder"),
+    ).toBe(true);
+    expect(
+      invoiceProductMatchesPoProduct("Maltodextrin Powder", "Sunmalt (Maltodextrin)"),
+    ).toBe(true);
   });
 });

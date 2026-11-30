@@ -49,6 +49,8 @@ export const coaExtractionSchema = z.object({
   ewayBillNumber: field.default({ value: null, confidence: 0 }),
   /** Supplier invoice date */
   invoiceDate: field.default({ value: null, confidence: 0 }),
+  /** Buyer's Order No. / Other References from Tally purchase invoices */
+  referenceNumber: field.default({ value: null, confidence: 0 }),
   coaRemarks: field,
   qualityParameters: z.array(coaQualityRowSchema).default([]),
   notes: z.string().nullable().default(null),
@@ -82,6 +84,7 @@ export function emptyCoaExtraction(): CoaExtraction {
     invoiceNumber: { value: null, confidence: 0 },
     ewayBillNumber: { value: null, confidence: 0 },
     invoiceDate: { value: null, confidence: 0 },
+    referenceNumber: { value: null, confidence: 0 },
     coaRemarks: { value: null, confidence: 0 },
     qualityParameters: [],
     notes: null,
@@ -94,29 +97,76 @@ const emptyField = (): CoaField => ({ value: null, confidence: 0 });
  * Tally purchase invoice headers:
  *   Invoice No. e-Way Bill No.
  *   MH0026113992232330552894   (often glued)
- *   Supplier Invoice No. & Date.
- *   MH0026113992  dt. 16-Nov-26
+ *   Supplier Invoice No. & Date. / Supplier (Bill from) / Buyer’s Order No.
  */
 export function extractPurchaseInvoiceRefs(text: string): {
   invoiceNumber: CoaField;
   ewayBillNumber: CoaField;
   invoiceDate: CoaField;
+  manufacturerName: CoaField;
+  referenceNumber: CoaField;
 } {
   if (!text.trim()) {
     return {
       invoiceNumber: emptyField(),
       ewayBillNumber: emptyField(),
       invoiceDate: emptyField(),
+      manufacturerName: emptyField(),
+      referenceNumber: emptyField(),
     };
   }
+  // Soften after OWN_VENDOR helpers exist at runtime; light newline normalize is enough for headers.
   const corpus = text.replace(/\r/g, "\n");
 
   let invoiceNumber: string | null = null;
   let ewayBillNumber: string | null = null;
   let invoiceDateRaw: string | null = null;
+  let manufacturerName: string | null = null;
+  let referenceNumber: string | null = null;
   let invConf = 0;
   let ewayConf = 0;
   let dateConf = 0;
+  let mfgConf = 0;
+  let refConf = 0;
+
+  const billFrom = corpus.match(
+    /Supplier\s*\(\s*Bill\s*from\s*\)\s*[\s:\n]+([A-Za-z][A-Za-z0-9 &.,'()\-/]{2,80})/i,
+  );
+  if (billFrom?.[1]) {
+    const name = billFrom[1]
+      .replace(/\s+/g, " ")
+      .replace(/\b(?:GSTIN|UIN|State\s*Name|Formerly)\b.*$/i, "")
+      .replace(/[,\s]+$/, "")
+      .trim();
+    if (
+      name.length >= 3 &&
+      !OWN_VENDOR_NAME_RE.test(name) &&
+      !/^invoice\b/i.test(name)
+    ) {
+      manufacturerName = name;
+      mfgConf = 0.93;
+    }
+  }
+  if (!manufacturerName) {
+    const mfgLabel = corpus.match(
+      /(?:Manufacturer|Manufactured\s*by|Party\s*Name)\s*[:.\-]?\s*([A-Za-z][A-Za-z0-9 &.,'()\-/]{2,80})/i,
+    );
+    if (mfgLabel?.[1]) {
+      const name = mfgLabel[1].replace(/\s+/g, " ").trim();
+      if (name.length >= 3 && !OWN_VENDOR_NAME_RE.test(name)) {
+        manufacturerName = name;
+        mfgConf = 0.85;
+      }
+    }
+  }
+
+  const buyerOrder = corpus.match(
+    /Buyer[\u2019']?s\s*Order\s*No\.?\s*[\s:\n]*([A-Za-z0-9][A-Za-z0-9/.\-]{3,40})/i,
+  );
+  if (buyerOrder?.[1] && !/receipt|dispatch|dated|mode/i.test(buyerOrder[1])) {
+    referenceNumber = buyerOrder[1].trim().replace(/\s+/g, "");
+    refConf = 0.94;
+  }
 
   const supplierBlock = corpus.match(
     /Supplier\s*Invoice\s*No\.?\s*&?\s*Date\.?\s*[\s:\n]*([A-Za-z0-9][A-Za-z0-9/.\-]{3,40})\s*(?:dt\.?\s*)?(\d{1,2}[-./][A-Za-z]{3}[-./]\d{2,4}|\d{1,2}[-./]\d{1,2}[-./]\d{2,4})?/i,
@@ -139,11 +189,12 @@ export function extractPurchaseInvoiceRefs(text: string): {
   }
 
   const pairedLine = corpus.match(
-    /Invoice\s*No\.?\s*e-?\s*Way\s*Bill\s*No\.?\s*[\s:\n]*([A-Za-z0-9][A-Za-z0-9/.\- ]{6,60})/i,
+    /Invoice\s*No\.?\s*e-?\s*Way\s*Bill\s*No\.?\s*[\s:\n]*([A-Za-z0-9][A-Za-z0-9/.\- ]{6,80})/i,
   );
   if (pairedLine?.[1]) {
     const raw = pairedLine[1].replace(/\s+/g, " ").trim();
-    const spaced = raw.match(/^([A-Za-z0-9/.\-]{4,30})\s+(\d{10,15})$/);
+    // Allow trailing junk after invoice + e-way (common when PDF text is glued).
+    const spaced = raw.match(/^([A-Za-z0-9/.\-]{4,30})\s+(\d{10,15})\b/);
     if (spaced) {
       if (!invoiceNumber) {
         invoiceNumber = spaced[1]!.trim();
@@ -153,13 +204,14 @@ export function extractPurchaseInvoiceRefs(text: string): {
       ewayConf = 0.9;
     } else if (invoiceNumber && raw.replace(/\s/g, "").startsWith(invoiceNumber.replace(/\s/g, ""))) {
       const rest = raw.replace(/\s/g, "").slice(invoiceNumber.replace(/\s/g, "").length);
-      if (/^\d{10,15}$/.test(rest)) {
-        ewayBillNumber = rest;
+      const digits = rest.match(/^(\d{10,15})/);
+      if (digits) {
+        ewayBillNumber = digits[1]!;
         ewayConf = 0.9;
       }
     } else {
       // Glued alphanumeric invoice + 12-digit e-way (common Tally export)
-      const glued = raw.replace(/\s/g, "").match(/^([A-Za-z0-9/.\-]{6,24})(\d{12})$/);
+      const glued = raw.replace(/\s/g, "").match(/^([A-Za-z0-9/.\-]{6,24})(\d{12})/);
       if (glued) {
         if (!invoiceNumber) {
           invoiceNumber = glued[1]!;
@@ -228,6 +280,12 @@ export function extractPurchaseInvoiceRefs(text: string): {
       : invoiceDateRaw
         ? { value: invoiceDateRaw, confidence: Math.max(dateConf, 0.6) }
         : emptyField(),
+    manufacturerName: manufacturerName
+      ? { value: manufacturerName, confidence: mfgConf }
+      : emptyField(),
+    referenceNumber: referenceNumber
+      ? { value: referenceNumber, confidence: refConf }
+      : emptyField(),
   };
 }
 
@@ -241,7 +299,7 @@ const OWN_VENDOR_GSTIN_RE = /ACNPY2585/i;
 const GSTIN_TOKEN_RE = /\b(\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9])\b/gi;
 
 /** Catalog-facing product names from diverse customer PO line items. */
-function normalizeCustomerPoProductName(raw: string | null | undefined): string | null {
+export function normalizeCustomerPoProductName(raw: string | null | undefined): string | null {
   if (!raw) return null;
   let name = raw
     .replace(/\s+/g, " ")
@@ -266,6 +324,20 @@ function normalizeCustomerPoProductName(raw: string | null | undefined): string 
   if (/sorbitol/i.test(name)) return /ip/i.test(name) ? "Sorbitol-IP" : "Sorbitol";
   if (/maize\s*starch|corn\s*starch/i.test(name)) return "Maize Starch";
   return name.replace(/\s+/g, " ").trim();
+}
+
+/** True when invoice line item is the same catalog product as the PO (or either side is empty). */
+export function invoiceProductMatchesPoProduct(
+  invoiceProduct: string | null | undefined,
+  poProduct: string | null | undefined,
+): boolean {
+  const invoiceKey = normalizeCustomerPoProductName(invoiceProduct);
+  const poKey = normalizeCustomerPoProductName(poProduct);
+  if (!invoiceKey || !poKey) return true;
+  if (invoiceKey === poKey) return true;
+  const a = invoiceKey.toLowerCase();
+  const b = poKey.toLowerCase();
+  return a.includes(b) || b.includes(a);
 }
 
 function isOwnVendorName(name: string | null | undefined) {
@@ -489,7 +561,8 @@ export function extractCustomerPoFields(text: string): {
   // ——— PO number (many ERP formats) ———
   let poNumber = emptyField();
   const poNumberPatterns: Array<[RegExp, number]> = [
-    [/\b((?:[A-Z]{1,4})\/PO\/\d{1,6}\/\d{2}\s*-\s*\d{2})\b/i, 0.95],
+    [/Buyer[\u2019']?s\s*Order\s*No\.?\s*[\s:\n]*([A-Za-z0-9][A-Za-z0-9/.\-]{3,40})/i, 0.96],
+    [/\b((?:[A-Z]{1,4})\/PO\/[A-Z0-9]{1,8}\/\d{2}\s*-\s*\d{2})\b/i, 0.95],
     [/\b(POBLR\/\d{2}\/[A-Z0-9]+)\b/i, 0.95],
     [/\b(PO-\d{2}-\d{2}\/\d+)\b/i, 0.95],
     [/\b(JFMGPO\d+(?:\/\d+)?)\b/i, 0.95],
@@ -1647,6 +1720,7 @@ export function mergeCoaExtractions(primary: CoaExtraction, secondary: CoaExtrac
     "invoiceNumber",
     "ewayBillNumber",
     "invoiceDate",
+    "referenceNumber",
     "coaRemarks",
   ];
   const out = emptyCoaExtraction();

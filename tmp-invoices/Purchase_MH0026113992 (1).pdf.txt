@@ -1,0 +1,54 @@
+INVOICE
+GANESH INC.
+No.1963, Sri Ganapa, Shani Mahatma Temple Street,
+BCCHS Layout, Raghuvanahalli, Thalagattapura,
+Bangalore-560109
+Karnataka
+PAN No.ACNPY2585M
+Mob No: +91-7019477940
+GSTIN/UIN: 29ACNPY2585M2ZE
+State Name : Karnataka, Code : 29
+E-Mail : ashita@ganeshinc.org
+Supplier (Bill from)
+Doehler India Private Limited
+Plot No.3,Survey No.285,Raisoni Indl Park,
+Hinjewadi,Pune,Maharasthra-411057
+GSTIN/UIN : 27AAACD2157N1ZI
+State Name : Maharashtra, Code : 27
+Invoice No. e-Way Bill No.
+MH0026113992 232330552894
+Supplier Invoice No. & Date.
+MH0026113992
+dt. 16-Nov-26
+Buyer’s Order No.
+GI/PO/53/26-27
+Receipt Doc No.
+Dispatched through
+Dated
+16-Nov-26
+Mode/Terms of Payment
+2% on Cash Discount
+Other References
+Trade Discount 12.5%
+Dated
+3-Nov-26
+Destination
+Bangalore
+Terms of Delivery
+Sl Description of Goods AmountperRateQuantityHSN/SAC
+No.
+1 Flavour Vanilla 2525 1,99,626.00Kg998.13200.000 Kg33021010
+Dispatch Immediate
+Input IGST @ 18% 35,932.68%18
+Total ī2,35,558.68200.000 Kg
+Amount Chargeable (in words) E. & O.E
+INR Two Lakh Thirty Five Thousand Five Hundred Fifty Eight and Sixty Eight paise Only
+HSN/SAC TotalIGSTTaxable
+Tax AmountAmountRateValue
+33021010 35,932.6835,932.6818%1,99,626.00
+Total 35,932.6835,932.681,99,626.00
+Tax Amount (in words) : INR Thirty Five Thousand Nine Hundred Thirty Two and Sixty Eight paise
+Only
+Company’s GSTIN/UIN : 27AAACD2157N1ZI
+for GANESH INC.
+Authorised Signatory

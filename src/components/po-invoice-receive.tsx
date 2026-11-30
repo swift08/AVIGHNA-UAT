@@ -17,6 +17,7 @@ import {
   extractTallyInvoiceLineFields,
   fieldStatus,
   finalizeCoaExtraction,
+  invoiceProductMatchesPoProduct,
   mergeCoaExtractions,
   normalizeDateValue,
   parseQuantityNumber,
@@ -74,13 +75,15 @@ function FieldInput({
   field,
   kind = "text",
   onChange,
+  forceStatus,
 }: {
   label: string;
   field: CoaField;
   kind?: "text" | "date" | "number";
   onChange: (next: CoaField) => void;
+  forceStatus?: ReturnType<typeof fieldStatus>;
 }) {
-  const status = fieldStatus(field, kind);
+  const status = forceStatus || fieldStatus(field, kind);
   return (
     <label
       className={`flex min-w-0 flex-col gap-1.5 rounded-md border p-2.5 text-[12px] ${statusClass(status)}`}
@@ -88,7 +91,13 @@ function FieldInput({
       <span className="flex min-w-0 items-center justify-between gap-2">
         <span className="truncate font-medium text-foreground">{label}</span>
         <span className="shrink-0 rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">
-          {status === "ok" ? "OK" : status === "low" ? "Check" : status === "invalid" ? "Invalid" : "Edit"}
+          {status === "ok"
+            ? "OK"
+            : status === "low"
+              ? "Check"
+              : status === "invalid"
+                ? "Mismatch"
+                : "Edit"}
         </span>
       </span>
       <input
@@ -152,6 +161,12 @@ export function PoInvoiceReceiveSheet({
   const paymentPo = receivedPo || po;
   const payRemaining = paymentPo ? poPaymentRemaining(paymentPo) : 0;
   const poTotal = po ? Number(po.total_amount) || 0 : 0;
+  const productMismatch = useMemo(() => {
+    if (!po) return false;
+    const invoiceName = extraction.productName.value?.trim() || "";
+    if (!invoiceName) return false;
+    return !invoiceProductMatchesPoProduct(invoiceName, po.product_name);
+  }, [extraction.productName.value, po]);
 
   const applySettlement = (mode: PaySettlement, rem: number) => {
     setPaySettlement(mode);
@@ -238,6 +253,15 @@ export function PoInvoiceReceiveSheet({
         confidence: poFields.poDate.confidence,
       };
     }
+    if (refs.manufacturerName.value) {
+      next.manufacturerName = refs.manufacturerName;
+      next.supplierName = refs.manufacturerName;
+    }
+    if (refs.referenceNumber.value) {
+      next.referenceNumber = refs.referenceNumber;
+    } else if (poFields.poNumber.value) {
+      next.referenceNumber = poFields.poNumber;
+    }
     if (tally.invoiceAmount.value) next.invoiceAmount = tally.invoiceAmount;
     else if (amountField.value) next.invoiceAmount = amountField;
 
@@ -252,6 +276,22 @@ export function PoInvoiceReceiveSheet({
       next.invoiceNumber = { value: fileHint, confidence: 0.7 };
     }
     if (refs.ewayBillNumber.value) next.ewayBillNumber = refs.ewayBillNumber;
+    if (refs.invoiceDate.value) {
+      next.invoiceDate = {
+        value: normalizeDateValue(refs.invoiceDate.value) || refs.invoiceDate.value,
+        confidence: refs.invoiceDate.confidence,
+      };
+    }
+    if (refs.manufacturerName.value) {
+      next.manufacturerName = refs.manufacturerName;
+      if (!next.supplierName.value?.trim() || next.supplierName.value === po.supplier_name) {
+        next.supplierName = refs.manufacturerName;
+      }
+    }
+    if (refs.referenceNumber.value) next.referenceNumber = refs.referenceNumber;
+    else if (poFields.poNumber.value && !next.referenceNumber.value) {
+      next.referenceNumber = poFields.poNumber;
+    }
     if (tally.invoiceAmount.value) next.invoiceAmount = tally.invoiceAmount;
 
     if (!next.productName.value?.trim()) {
@@ -286,6 +326,12 @@ export function PoInvoiceReceiveSheet({
     const missing: string[] = [];
     if (!next.invoiceNumber.value) missing.push("invoice no.");
     if (!next.invoiceDate.value) missing.push("invoice date");
+    if (next.invoiceNumber.value && !next.manufacturerName.value) {
+      missing.push("manufacturer");
+    }
+    if (next.invoiceNumber.value && !next.referenceNumber.value) {
+      missing.push("buyer’s order / reference");
+    }
     if (!(qty > 0)) missing.push("quantity");
     if (!(amount > 0) && !(poTotal > 0)) missing.push("amount");
     setOcrWarning(
@@ -441,6 +487,16 @@ export function PoInvoiceReceiveSheet({
       toast.error("Ask Accounts to recreate the PO with a product selected.");
       return;
     }
+    const invoiceProduct = extraction.productName.value?.trim() || "";
+    if (
+      invoiceProduct &&
+      !invoiceProductMatchesPoProduct(invoiceProduct, po.product_name)
+    ) {
+      const message = `Invoice product "${invoiceProduct}" does not match this PO ("${po.product_name}"). Upload the correct bill or open the matching PO.`;
+      setError(message);
+      toast.error("Product does not match this PO — cannot receive.");
+      return;
+    }
     const qty = Number(receiveQty);
     if (!Number.isFinite(qty) || qty <= 0) {
       setError("Enter qty that arrived this time.");
@@ -482,6 +538,9 @@ export function PoInvoiceReceiveSheet({
         notes: [
           notes.trim(),
           invoiceNo ? `Invoice No. ${invoiceNo}` : "",
+          extraction.referenceNumber.value?.trim()
+            ? `Buyer’s Order ${extraction.referenceNumber.value.trim()}`
+            : "",
           ewayNo ? `e-Way Bill ${ewayNo}` : "",
           extraction.invoiceDate.value
             ? `Invoice date ${extraction.invoiceDate.value}`
@@ -489,6 +548,9 @@ export function PoInvoiceReceiveSheet({
           amountNum > 0 ? `Invoice amount ₹${amountNum.toLocaleString("en-IN")}` : "",
           extraction.productName.value
             ? `Product: ${extraction.productName.value}`
+            : "",
+          extraction.manufacturerName.value?.trim()
+            ? `Manufacturer: ${extraction.manufacturerName.value.trim()}`
             : "",
         ]
           .filter(Boolean)
@@ -699,6 +761,18 @@ export function PoInvoiceReceiveSheet({
                     File: <strong className="text-foreground">{ocrFileName}</strong>
                   </p>
                 )}
+                {productMismatch && (
+                  <p className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[12px] font-semibold text-destructive">
+                    Product is not matching: invoice shows{" "}
+                    <span className="underline">
+                      {extraction.productName.value?.trim() || "—"}
+                    </span>
+                    , but this PO is for{" "}
+                    <span className="underline">{po.product_name}</span>. Upload
+                    the correct bill or open the matching PO — stock cannot be
+                    received until they match.
+                  </p>
+                )}
                 {ocrWarning && (
                   <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300">
                     {ocrWarning}
@@ -708,7 +782,11 @@ export function PoInvoiceReceiveSheet({
                   <FieldInput
                     label="Product name"
                     field={extraction.productName}
-                    onChange={(n) => updateField("productName", n)}
+                    forceStatus={productMismatch ? "invalid" : undefined}
+                    onChange={(n) => {
+                      updateField("productName", n);
+                      setError("");
+                    }}
                   />
                   <FieldInput
                     label="Batch / lot ID"
@@ -724,6 +802,11 @@ export function PoInvoiceReceiveSheet({
                     label="Supplier / party"
                     field={extraction.supplierName}
                     onChange={(n) => updateField("supplierName", n)}
+                  />
+                  <FieldInput
+                    label="Buyer’s Order / Reference No."
+                    field={extraction.referenceNumber}
+                    onChange={(n) => updateField("referenceNumber", n)}
                   />
                   <FieldInput
                     label="Mfg date"
@@ -743,21 +826,62 @@ export function PoInvoiceReceiveSheet({
                   <p className="text-[12px] font-bold text-primary">
                     Confirm receive quantity
                   </p>
+                  <div className="grid grid-cols-2 gap-2 rounded-md border border-border/60 bg-background/60 px-3 py-2 text-[12px] sm:grid-cols-4">
+                    <div>
+                      <p className="text-[10px] text-muted-foreground">Ordered</p>
+                      <p className="font-semibold text-foreground">
+                        {po.quantity} {po.unit}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-muted-foreground">Already received</p>
+                      <p className="font-semibold text-foreground">
+                        {Number(po.received_quantity) || 0} {po.unit}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-muted-foreground">Receiving now</p>
+                      <p className="font-bold text-primary">
+                        {Number(receiveQty) > 0 ? `${receiveQty} ${po.unit}` : `— ${po.unit}`}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-muted-foreground">Left after this</p>
+                      <p className="font-semibold text-foreground">
+                        {Number(receiveQty) > 0
+                          ? `${Math.max(0, remaining - Number(receiveQty)).toLocaleString("en-IN")} ${po.unit}`
+                          : `${remaining} ${po.unit}`}
+                      </p>
+                    </div>
+                  </div>
                   <p className="text-[12px] text-muted-foreground">
-                    Remaining on PO:{" "}
+                    PO ordered{" "}
                     <strong className="text-foreground">
-                      {remaining} {po.unit}
+                      {po.quantity} {po.unit}
+                    </strong>
+                    {" · "}
+                    receiving{" "}
+                    <strong className="text-foreground">
+                      {Number(receiveQty) > 0 ? receiveQty : "—"} {po.unit}
+                    </strong>
+                    {" · "}
+                    left after this{" "}
+                    <strong className="text-foreground">
+                      {Number(receiveQty) > 0
+                        ? Math.max(0, remaining - Number(receiveQty)).toLocaleString("en-IN")
+                        : remaining}{" "}
+                      {po.unit}
                     </strong>
                     {qtyPreview.quantity ? (
                       <>
                         {" "}
-                        · Suggested{" "}
+                        · Suggested from invoice{" "}
                         <strong className="text-foreground">
                           {qtyPreview.quantity} {qtyPreview.unit || po.unit}
                         </strong>
                       </>
                     ) : null}
-                    . Enter invoice references below, then confirm.
+                    .
                   </p>
                   <div className="grid gap-2 sm:grid-cols-2">
                     <FieldInput
@@ -793,7 +917,9 @@ export function PoInvoiceReceiveSheet({
                         onChange={(e) => setReceiveQty(e.target.value)}
                       />
                       <span className="text-[10px] text-muted-foreground">
-                        Max remaining on PO: {remaining} {po.unit}
+                        Ordered {po.quantity} {po.unit} · Receiving now{" "}
+                        {Number(receiveQty) > 0 ? receiveQty : "—"} {po.unit} · Max
+                        remaining {remaining} {po.unit}
                       </span>
                     </label>
                     <label className="flex flex-col gap-1.5 text-[12px] font-medium">
@@ -856,7 +982,7 @@ export function PoInvoiceReceiveSheet({
                   <Button
                     type="button"
                     className="h-11 flex-1 text-sm font-bold"
-                    disabled={stage === "saving"}
+                    disabled={stage === "saving" || productMismatch}
                     onClick={() => void handleConfirm()}
                   >
                     {stage === "saving" ? (
@@ -864,6 +990,8 @@ export function PoInvoiceReceiveSheet({
                         <Loader2 className="size-3.5 animate-spin mr-1.5" />
                         Updating inventory…
                       </>
+                    ) : productMismatch ? (
+                      "Product does not match PO"
                     ) : (
                       "Yes, this is correct — update stock"
                     )}
