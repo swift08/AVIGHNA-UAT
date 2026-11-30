@@ -13918,22 +13918,28 @@ export function ModuleWorkspace({
                       {poExtractDraft.productName || "—"}
                     </dd>
                   </div>
-                  <div className="flex justify-between gap-3">
-                    <dt className="shrink-0 text-muted-foreground">Quantity</dt>
-                    <dd className="text-right font-medium">
+                  <div className="rounded-md border border-primary/30 bg-primary/10 px-2.5 py-2 flex justify-between gap-3">
+                    <dt className="shrink-0 font-semibold text-primary">Quantity</dt>
+                    <dd className="text-right text-sm font-bold tabular-nums text-foreground">
                       {poExtractDraft.quantity
                         ? `${poExtractDraft.quantity}${poExtractDraft.unit ? ` ${poExtractDraft.unit}` : ""}`
                         : "—"}
                     </dd>
                   </div>
-                  <div className="flex justify-between gap-3">
-                    <dt className="shrink-0 text-muted-foreground">Rate (₹)</dt>
-                    <dd className="text-right font-medium">{poExtractDraft.rate || "—"}</dd>
+                  <div className="rounded-md border border-primary/30 bg-primary/10 px-2.5 py-2 flex justify-between gap-3">
+                    <dt className="shrink-0 font-semibold text-primary">Rate (₹)</dt>
+                    <dd className="text-right text-sm font-bold tabular-nums text-foreground">
+                      {poExtractDraft.rate || "—"}
+                    </dd>
                   </div>
                   {poExtractDraft.lineAmount ? (
-                    <div className="flex justify-between gap-3">
-                      <dt className="shrink-0 text-muted-foreground">Line / total value</dt>
-                      <dd className="text-right font-medium">₹{poExtractDraft.lineAmount}</dd>
+                    <div className="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-2 flex justify-between gap-3">
+                      <dt className="shrink-0 font-semibold text-emerald-700 dark:text-emerald-400">
+                        Line / total value
+                      </dt>
+                      <dd className="text-right text-sm font-bold tabular-nums text-foreground">
+                        ₹{poExtractDraft.lineAmount}
+                      </dd>
                     </div>
                   ) : null}
                   {(poExtractDraft.gstin ||
