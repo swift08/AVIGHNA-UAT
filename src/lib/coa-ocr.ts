@@ -235,6 +235,11 @@ export function extractPurchaseInvoiceRefs(text: string): {
 const OWN_VENDOR_NAME_RE =
   /\b(?:ganesh\s*inc\.?|asian\s*apex(?:\s*&\s*company)?|asian\s*apex\s*and\s*company)\b/i;
 
+/** Own / vendor GSTINs seen on inbound customer POs — never store as buyer GSTIN. */
+const OWN_VENDOR_GSTIN_RE = /ACNPY2585/i;
+
+const GSTIN_TOKEN_RE = /\b(\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9])\b/gi;
+
 /** Catalog-facing product names from diverse customer PO line items. */
 function normalizeCustomerPoProductName(raw: string | null | undefined): string | null {
   if (!raw) return null;
@@ -885,6 +890,145 @@ export function extractCustomerPoFields(text: string): {
   }
 
   return { poNumber, poDate, productName, quantity, rate, customerName, unit, lineAmount };
+}
+
+/** Buyer (customer) profile fields from an inbound PO — never vendor / Ganesh Inc. */
+export function extractBuyerProfileFromPo(
+  text: string,
+  buyerNameHint?: string | null,
+): {
+  name: CoaField;
+  gstin: CoaField;
+  email: CoaField;
+  phone: CoaField;
+  address: CoaField;
+  cin: CoaField;
+  website: CoaField;
+} {
+  if (!text.trim()) {
+    return {
+      name: emptyField(),
+      gstin: emptyField(),
+      email: emptyField(),
+      phone: emptyField(),
+      address: emptyField(),
+      cin: emptyField(),
+      website: emptyField(),
+    };
+  }
+  const corpus = softenPoOcrText(text);
+  const nameHint = (buyerNameHint || "").trim();
+
+  let name = nameHint
+    ? { value: nameHint, confidence: 0.95 }
+    : emptyField();
+  if (!name.value) {
+    const header = corpus.match(
+      /^[\s\S]{0,250}?((?:[A-Z][A-Za-z0-9.&'\-]+\s+){1,8}(?:PVT\.?\s*LTD\.?|PRIVATE\s+LIMITED|LTD\.?|LLP|INC\.?|PRODUCTS|COMPANY|LIMITED))/i,
+    );
+    if (header?.[1] && !isOwnVendorName(header[1])) {
+      name = { value: header[1].replace(/\s+/g, " ").trim(), confidence: 0.85 };
+    }
+  }
+
+  // Prefer GSTIN near Billing / buyer — never own vendor GSTIN
+  let gstin = emptyField();
+  const billingGst = corpus.match(
+    /(?:Billing\s*Entity|Bill\s*To|Billing\s*Address|Buyer)[\s\S]{0,220}?\b(\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9])\b/i,
+  );
+  if (billingGst?.[1] && !OWN_VENDOR_GSTIN_RE.test(billingGst[1])) {
+    gstin = { value: billingGst[1].toUpperCase(), confidence: 0.92 };
+  }
+  if (!gstin.value) {
+    const all = [...corpus.matchAll(GSTIN_TOKEN_RE)].map((m) => m[1]!.toUpperCase());
+    const buyerGst = all.find((g) => !OWN_VENDOR_GSTIN_RE.test(g));
+    if (buyerGst) gstin = { value: buyerGst, confidence: 0.8 };
+  }
+
+  // Emails: prefer purchase/billing/@company domain; skip vendor-looking ones next to Ganesh
+  let email = emptyField();
+  const labeledEmail = corpus.match(
+    /(?:Purchase|Billing|Accounts|Email)\s*[:.\-]?\s*([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})/i,
+  );
+  if (labeledEmail?.[1] && !/ganesh|asianapex|shashiachar/i.test(labeledEmail[1])) {
+    email = { value: labeledEmail[1], confidence: 0.9 };
+  }
+  if (!email.value) {
+    const emails = [...corpus.matchAll(/\b([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})\b/gi)].map(
+      (m) => m[1]!,
+    );
+    const preferred =
+      emails.find((e) => /purchase|billing|accounts|order|info@/i.test(e)) ||
+      emails.find((e) => !/ganesh|asianapex|shashiachar|gmail\.com/i.test(e)) ||
+      emails.find((e) => !/shashiachar/i.test(e));
+    if (preferred) email = { value: preferred, confidence: 0.75 };
+  }
+
+  // Phone: labeled "Phone No" near buyer block first
+  let phone = emptyField();
+  const phoneNo = corpus.match(/Phone\s*No\.?\s*[:.\-]?\s*([6-9]\d{9})\b/i);
+  if (phoneNo?.[1]) phone = { value: phoneNo[1], confidence: 0.9 };
+  if (!phone.value) {
+    const tel = corpus.match(
+      /(?:Tel|Mobile|Phone)\s*(?:No\.?)?\s*[:.\-]?\s*(?:\+91[\s-]?)?([6-9]\d{9})\b/i,
+    );
+    if (tel?.[1]) phone = { value: tel[1], confidence: 0.8 };
+  }
+
+  // Registered Office / Bill To address for the buyer
+  let address = emptyField();
+  const regOff = corpus.match(
+    /Registered\s*Office\s*[:.\-]?\s*([^\n]{15,160})/i,
+  );
+  if (regOff?.[1] && !isOwnVendorName(regOff[1])) {
+    address = { value: regOff[1].replace(/\s+/g, " ").trim(), confidence: 0.9 };
+  }
+  if (!address.value) {
+    const billAddr = corpus.match(
+      /(?:Billing\s*Address|Bill\s*To)\s*[:.\-]?\s*\n+([A-Za-z0-9][^\n]{10,120}(?:\n[^\n]{5,80}){0,3})/i,
+    );
+    if (billAddr?.[1] && !isOwnVendorName(billAddr[1])) {
+      address = {
+        value: billAddr[1]
+          .split("\n")
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .join(", ")
+          .replace(/\s+/g, " ")
+          .trim(),
+        confidence: 0.85,
+      };
+    }
+  }
+  // Factory / plant address under buyer letterhead
+  if (!address.value && name.value) {
+    const nearName = corpus.match(
+      new RegExp(
+        `${name.value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[\\s\\S]{0,40}?(?:Regd\\s*Off|Registered\\s*Office|Factory\\s*Address|Address)\\s*[:.\\-]?\\s*([^\\n]{15,160})`,
+        "i",
+      ),
+    );
+    if (nearName?.[1]) {
+      address = { value: nearName[1].replace(/\s+/g, " ").trim(), confidence: 0.8 };
+    }
+  }
+
+  const cinMatch = corpus.match(/\bCIN\s*[:.\-]?\s*([A-Z0-9]{16,22})\b/i);
+  const cin = cinMatch?.[1]
+    ? { value: cinMatch[1].toUpperCase(), confidence: 0.9 }
+    : emptyField();
+
+  const webMatch = corpus.match(
+    /(?:Web\s*[:.\-]?\s*|www\.)((?:www\.)?[A-Z0-9.-]+\.[A-Z]{2,})/i,
+  );
+  const website = webMatch?.[1]
+    ? {
+        value: webMatch[1].replace(/^www\./i, "www."),
+        confidence: 0.85,
+      }
+    : emptyField();
+
+  return { name, gstin, email, phone, address, cin, website };
 }
 
 /**

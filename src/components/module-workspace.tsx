@@ -13936,6 +13936,60 @@ export function ModuleWorkspace({
                       <dd className="text-right font-medium">₹{poExtractDraft.lineAmount}</dd>
                     </div>
                   ) : null}
+                  {(poExtractDraft.gstin ||
+                    poExtractDraft.email ||
+                    poExtractDraft.phone ||
+                    poExtractDraft.address ||
+                    poExtractDraft.needsCustomerCreate) && (
+                    <>
+                      <div className="col-span-full border-t border-border pt-2 mt-1">
+                        <p className="text-[11px] font-semibold text-foreground">
+                          Customer profile from PO
+                          {poExtractDraft.needsCustomerCreate ? " (will be created on OK)" : ""}
+                        </p>
+                      </div>
+                      {poExtractDraft.gstin ? (
+                        <div className="flex justify-between gap-3">
+                          <dt className="shrink-0 text-muted-foreground">GSTIN</dt>
+                          <dd className="text-right font-medium">{poExtractDraft.gstin}</dd>
+                        </div>
+                      ) : null}
+                      {poExtractDraft.email ? (
+                        <div className="flex justify-between gap-3">
+                          <dt className="shrink-0 text-muted-foreground">Email</dt>
+                          <dd className="text-right font-medium break-all">
+                            {poExtractDraft.email}
+                          </dd>
+                        </div>
+                      ) : null}
+                      {poExtractDraft.phone ? (
+                        <div className="flex justify-between gap-3">
+                          <dt className="shrink-0 text-muted-foreground">Phone</dt>
+                          <dd className="text-right font-medium">{poExtractDraft.phone}</dd>
+                        </div>
+                      ) : null}
+                      {poExtractDraft.address ? (
+                        <div className="flex justify-between gap-3">
+                          <dt className="shrink-0 text-muted-foreground">Address</dt>
+                          <dd className="text-right font-medium break-words">
+                            {poExtractDraft.address}
+                          </dd>
+                        </div>
+                      ) : null}
+                      {poExtractDraft.website ? (
+                        <div className="flex justify-between gap-3">
+                          <dt className="shrink-0 text-muted-foreground">Website</dt>
+                          <dd className="text-right font-medium">{poExtractDraft.website}</dd>
+                        </div>
+                      ) : null}
+                      {poExtractDraft.cin ? (
+                        <div className="flex justify-between gap-3">
+                          <dt className="shrink-0 text-muted-foreground">CIN</dt>
+                          <dd className="text-right font-medium">{poExtractDraft.cin}</dd>
+                        </div>
+                      ) : null}
+                    </>
+                  )}
                 </dl>
                 {poExtractDraft.catalogNote ? (
                   <p className="text-[11px] text-muted-foreground">{poExtractDraft.catalogNote}</p>
@@ -13944,22 +13998,60 @@ export function ModuleWorkspace({
                   <Button
                     type="button"
                     className="flex-1 font-bold text-xs"
-                    onClick={() => {
+                    disabled={poReading || poSaving}
+                    onClick={async () => {
                       const draft = poExtractDraft;
                       if (!draft) return;
                       if (draft.poNumber) setPoNumber(draft.poNumber);
                       if (draft.poDate) setPoDate(draft.poDate);
                       if (draft.quantity) setPoQty(draft.quantity);
                       if (draft.rate) setPoRate(draft.rate);
-                      if (draft.customerId) setPoCustomerId(draft.customerId);
                       if (draft.productId) setCustProductId(draft.productId);
+
+                      let customerId = draft.customerId || "";
+                      if (draft.needsCustomerCreate && draft.customerName.trim()) {
+                        setPoSaving(true);
+                        try {
+                          const companyId =
+                            company === "all"
+                              ? "asian"
+                              : company === "ganesh"
+                                ? "ganesh"
+                                : "asian";
+                          const noteBits = [
+                            draft.website ? `Web: ${draft.website}` : "",
+                            draft.cin ? `CIN: ${draft.cin}` : "",
+                            `Created from Customer PO ${draft.poNumber || ""}`.trim(),
+                          ].filter(Boolean);
+                          const created = await createCustomer({
+                            companyId,
+                            name: draft.customerName.trim(),
+                            phone: draft.phone || undefined,
+                            email: draft.email || undefined,
+                            gstin: draft.gstin || undefined,
+                            billingAddress: draft.address || undefined,
+                            address: draft.address || undefined,
+                            notes: noteBits.join(" · "),
+                            creatorName: currentUser?.name || "Supervisor",
+                          });
+                          customerId = created.id || "";
+                          toast.success(`Customer profile created: ${created.name}`);
+                          reloadData();
+                        } catch (err) {
+                          toast.error("Could not create customer profile", {
+                            description:
+                              err instanceof Error ? err.message : "Pick a customer on the form.",
+                          });
+                        } finally {
+                          setPoSaving(false);
+                        }
+                      }
+
+                      if (customerId) setPoCustomerId(customerId);
+
                       if (draft.productName && !draft.productId) {
                         setPoExtractHint(
                           `PO product: ${draft.productName} — pick matching catalog product`,
-                        );
-                      } else if (draft.customerName && !draft.customerId) {
-                        setPoExtractHint(
-                          `PO buyer: ${draft.customerName} — pick matching customer`,
                         );
                       } else {
                         setPoExtractHint("");
@@ -13968,7 +14060,11 @@ export function ModuleWorkspace({
                       toast.success("Details applied — complete the order form.");
                     }}
                   >
-                    OK
+                    {poExtractDraft.needsCustomerCreate
+                      ? poSaving
+                        ? "Creating customer…"
+                        : "OK — create customer & continue"
+                      : "OK"}
                   </Button>
                   <Button
                     type="button"

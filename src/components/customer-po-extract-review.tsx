@@ -10,6 +10,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import {
+  extractBuyerProfileFromPo,
   extractCustomerPoFields,
   fieldStatus,
   finalizeCoaExtraction,
@@ -41,6 +42,14 @@ export type CustomerPoExtracted = {
   customerName: string;
   unit?: string;
   lineAmount?: string;
+  /** Buyer profile from PO — used to create customer when missing. */
+  gstin?: string;
+  email?: string;
+  phone?: string;
+  address?: string;
+  cin?: string;
+  website?: string;
+  needsCustomerCreate?: boolean;
 };
 
 export type CustomerPoReadResult = CustomerPoExtracted & {
@@ -166,6 +175,13 @@ export async function readCustomerPoFromFile(opts: {
     customerName: "",
     unit: "",
     lineAmount: "",
+    gstin: "",
+    email: "",
+    phone: "",
+    address: "",
+    cin: "",
+    website: "",
+    needsCustomerCreate: false,
     missing: ["PO number", "date", "product", "quantity", "rate"],
     warning: null,
     catalogNote: null,
@@ -286,6 +302,11 @@ export async function readCustomerPoFromFile(opts: {
       (preferredCustomerId && customers.find((c) => c.id === preferredCustomerId)) ||
       matchCustomer(customers, fields.customerName.value);
 
+    const profile = extractBuyerProfileFromPo(
+      sourceText || ocrText || "",
+      fields.customerName.value,
+    );
+
     const missing: string[] = [];
     if (!fields.poNumber.value) missing.push("PO number");
     if (!fields.poDate.value) missing.push("date");
@@ -303,10 +324,13 @@ export async function readCustomerPoFromFile(opts: {
       warning = `Missing from PO text: ${missing.join(", ")}.`;
     }
 
+    const buyerName = (fields.customerName.value || profile.name.value || "").trim();
+    const needsCustomerCreate = Boolean(buyerName && !customer);
+
     const catalogNotes: string[] = [];
-    if (fields.customerName.value && !customer) {
+    if (needsCustomerCreate) {
       catalogNotes.push(
-        `Buyer "${fields.customerName.value}" is not in your customer list yet — pick or add them after OK.`,
+        `Buyer "${buyerName}" is not in your customer list — OK will create their profile from this PO.`,
       );
     }
     if (fields.productName.value && !product) {
@@ -326,9 +350,16 @@ export async function readCustomerPoFromFile(opts: {
       quantity: qty > 0 ? String(qty) : "",
       rate: rateNum > 0 ? String(rateNum) : "",
       customerId: customer?.id || preferredCustomerId || "",
-      customerName: (fields.customerName.value || customer?.name || "").trim(),
+      customerName: buyerName || (customer?.name || "").trim(),
       unit: (fields.unit.value || "").trim(),
       lineAmount: (fields.lineAmount.value || "").trim(),
+      gstin: (profile.gstin.value || "").trim(),
+      email: (profile.email.value || "").trim(),
+      phone: (profile.phone.value || "").trim(),
+      address: (profile.address.value || "").trim(),
+      cin: (profile.cin.value || "").trim(),
+      website: (profile.website.value || "").trim(),
+      needsCustomerCreate,
       missing,
       warning,
       catalogNote: catalogNotes.length > 0 ? catalogNotes.join(" ") : null,
