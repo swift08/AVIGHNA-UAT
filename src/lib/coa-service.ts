@@ -44,6 +44,11 @@ function canImportCoa(role: RoleType | undefined) {
   return role === "super_admin" || role === "supervisor";
 }
 
+/** OCR/read-only — Accounts may extract invoice fields from Documents uploads. */
+function canExtractDocument(role: RoleType | undefined) {
+  return role === "super_admin" || role === "supervisor" || role === "accounts";
+}
+
 function normalizeProductKey(name: string) {
   return name
     .toLowerCase()
@@ -338,13 +343,22 @@ export const extractCoaDocument = createServerFn({ method: "POST" })
     }) => input,
   )
   .handler(async ({ data }) => {
-    if (!canImportCoa(data.actorRole)) {
-      return { ok: false as const, error: "Only Super Admin or Supervisor can import from COA." };
+    if (!canExtractDocument(data.actorRole)) {
+      return {
+        ok: false as const,
+        error: "Only Super Admin, Supervisor, or Accounts can read document fields.",
+      };
     }
     const mime = data.mimeType === "image/jpg" ? "image/jpeg" : data.mimeType;
     const bytes = decodeBase64(data.base64);
-    const invalid = validateCoaFile(mime, bytes.length);
-    if (invalid) return { ok: false as const, error: invalid };
+    // Allow Documents vault files up to 20 MB (COA import UI still targets ≤8 MB).
+    const mimeCheck = validateCoaFile(mime, Math.min(bytes.length, 8 * 1024 * 1024));
+    if (mimeCheck && !/under 8 MB/i.test(mimeCheck)) {
+      return { ok: false as const, error: mimeCheck };
+    }
+    if (bytes.length <= 0 || bytes.length > 20 * 1024 * 1024) {
+      return { ok: false as const, error: "File must be under 20 MB." };
+    }
 
     try {
       let extraction: CoaExtraction | null = null;
@@ -653,17 +667,34 @@ export const confirmCoaImport = createServerFn({ method: "POST" })
     };
   });
 
+const PRODUCT_BATCH_SELECT_WITH_PO =
+  "id, product_id, batch_number, mfg_date, expiry_date, analysis_date, dispatch_date, quantity, unit, package_count, package_weight, package_unit, coa_file_name, coa_storage_path, coa_mime_type, supplier_name, manufacturer_name, product_grade, notes, created_at, purchase_order_id";
+const PRODUCT_BATCH_SELECT_BASE =
+  "id, product_id, batch_number, mfg_date, expiry_date, analysis_date, dispatch_date, quantity, unit, package_count, package_weight, package_unit, coa_file_name, coa_storage_path, coa_mime_type, supplier_name, manufacturer_name, product_grade, notes, created_at";
+
+function isMissingPurchaseOrderIdColumn(message?: string | null) {
+  return Boolean(
+    message && /purchase_order_id/i.test(message) && /does not exist|schema cache/i.test(message),
+  );
+}
+
 export const listProductBatches = createServerFn({ method: "POST" })
   .validator((input: { productId: string }) => input)
   .handler(async ({ data }) => {
     const admin = adminClient();
-    const { data: rows, error } = await admin
+    let { data: rows, error } = await admin
       .from("product_batches")
-      .select(
-        "id, product_id, batch_number, mfg_date, expiry_date, analysis_date, dispatch_date, quantity, unit, package_count, package_weight, package_unit, coa_file_name, coa_storage_path, coa_mime_type, supplier_name, manufacturer_name, product_grade, notes, created_at, purchase_order_id",
-      )
+      .select(PRODUCT_BATCH_SELECT_WITH_PO)
       .eq("product_id", data.productId)
       .order("created_at", { ascending: false });
+
+    if (error && isMissingPurchaseOrderIdColumn(error.message)) {
+      ({ data: rows, error } = await admin
+        .from("product_batches")
+        .select(PRODUCT_BATCH_SELECT_BASE)
+        .eq("product_id", data.productId)
+        .order("created_at", { ascending: false }));
+    }
     if (error) return { ok: false as const, error: error.message, batches: [] as const };
 
     const batchIds = (rows || []).map((r) => r.id);
