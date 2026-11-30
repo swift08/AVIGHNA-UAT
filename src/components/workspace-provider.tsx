@@ -13,6 +13,7 @@ import {
 import {
   assertLoginRateLimit,
   clearLoginRateLimit,
+  getDemoActor,
   isDemoAuthEnabled,
   setDemoActor,
 } from "@/lib/security";
@@ -98,7 +99,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (profile) {
         setDemoActor(null);
         setCurrentUser(profile);
+        return;
       }
+      // Keep demo/local actor when demo auth is on; otherwise clear stale UI sessions.
+      const demo = getDemoActor();
+      setCurrentUser(demo);
     });
     return () => sub.subscription.unsubscribe();
   }, []);

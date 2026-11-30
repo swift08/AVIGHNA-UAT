@@ -734,9 +734,6 @@ export function ModuleWorkspace({
   const [editingVehicle, setEditingVehicle] = useState<DBVehicle | null>(null);
   const [truckName, setTruckName] = useState("");
   const [truckPlate, setTruckPlate] = useState("");
-  const [truckDriverName, setTruckDriverName] = useState("");
-  const [truckDriverPhone, setTruckDriverPhone] = useState("");
-  const [truckDriverCustom, setTruckDriverCustom] = useState(false);
   const [truckCapacity, setTruckCapacity] = useState("2.5 Tons");
   const [truckCompanyId, setTruckCompanyId] = useState("all");
   const [truckStatus, setTruckStatus] = useState<VehicleStatus>("Available / At Godown");
@@ -1995,9 +1992,6 @@ export function ModuleWorkspace({
     setEditingVehicle(null);
     setTruckName("");
     setTruckPlate("");
-    setTruckDriverName("");
-    setTruckDriverPhone("");
-    setTruckDriverCustom(false);
     setTruckCapacity("2.5 Tons");
     setTruckCompanyId(company !== "all" ? company : "asian");
     setTruckStatus("Available / At Godown");
@@ -2008,12 +2002,6 @@ export function ModuleWorkspace({
     setEditingVehicle(veh);
     setTruckName(veh.make_model || veh.name || "");
     setTruckPlate(veh.plate_number || "");
-    const driver = veh.assigned_driver_name || veh.driver_name || "";
-    setTruckDriverName(driver);
-    setTruckDriverPhone(veh.assigned_driver_phone || veh.driver_phone || "");
-    setTruckDriverCustom(
-      Boolean(driver) && !driverChoices.some((choice) => choice.name === driver),
-    );
     setTruckCapacity(veh.capacity || "2.5 Tons");
     setTruckCompanyId(veh.company_id || "all");
     setTruckStatus(veh.status || "Available / At Godown");
@@ -2039,8 +2027,6 @@ export function ModuleWorkspace({
           makeModel: truckName.trim() || editingVehicle.make_model,
           capacity: truckCapacity.trim() || undefined,
           status: truckStatus,
-          driverName: truckDriverName.trim() || undefined,
-          driverPhone: truckDriverPhone.trim() || undefined,
           updatedByName: currentUser?.name || "Super Admin",
         });
       } else {
@@ -2050,16 +2036,17 @@ export function ModuleWorkspace({
           makeModel: truckName.trim() || "Commercial Truck",
           capacity: truckCapacity.trim() || "2.5 Tons",
           status: truckStatus,
-          driverName: truckDriverName.trim() || undefined,
-          driverPhone: truckDriverPhone.trim() || undefined,
           creatorName: currentUser?.name || "Super Admin",
         });
       }
       setVehicleModal(false);
       setEditingVehicle(null);
+      toast.success(editingVehicle ? "Vehicle updated" : "Vehicle added");
       reloadData();
     } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : String(err));
+      toast.error("Could not save vehicle", {
+        description: err instanceof Error ? err.message : String(err),
+      });
     } finally {
       setVehicleSaving(false);
     }
@@ -7153,9 +7140,8 @@ export function ModuleWorkspace({
         ) : (
         <>
           <p className="text-xs text-muted-foreground mb-4">
-            Create Sales and Logistics / Driver logins under Team logins. Add fleet vehicles and
-            assign a driver login to each truck. On the Order desk, allot a vehicle (driver fills
-            in from the vehicle) for dispatch.
+            Create Sales and Logistics / Driver logins under Team logins. Add fleet vehicles here.
+            On the Order desk, allot a vehicle and assign the driver at dispatch.
           </p>
 
           <div className="kpi-grid mb-6">
@@ -7268,17 +7254,6 @@ export function ModuleWorkspace({
                           Capacity: {truck.capacity || "Commercial"} · Entity:{" "}
                           {companies.find((c) => c.id === truck.company_id)?.short || "All"}
                         </p>
-                        {(truck.assigned_driver_name || truck.driver_name) && (
-                          <div className="mt-2.5 pt-2 border-t border-border/60 text-xs">
-                            <span className="text-muted-foreground">Default Driver: </span>
-                            <span className="font-semibold text-foreground">
-                              {truck.assigned_driver_name || truck.driver_name}
-                              {truck.assigned_driver_phone || truck.driver_phone
-                                ? ` · ${truck.assigned_driver_phone || truck.driver_phone}`
-                                : ""}
-                            </span>
-                          </div>
-                        )}
                       </div>
 
                       <div className="pt-3 border-t border-border flex items-center justify-between gap-2 flex-wrap">
@@ -14417,80 +14392,6 @@ export function ModuleWorkspace({
                 <option value="Assigned / Booked">Assigned / Booked</option>
               </select>
             </label>
-
-            <label className="drawer-field">
-              Assign logistics driver
-              <select
-                value={
-                  truckDriverCustom
-                    ? "__custom__"
-                    : driverChoices.some((d) => d.name === truckDriverName)
-                      ? truckDriverName
-                      : ""
-                }
-                onChange={(e) => {
-                  const value = e.target.value;
-                  if (value === "") {
-                    setTruckDriverCustom(false);
-                    setTruckDriverName("");
-                    setTruckDriverPhone("");
-                    return;
-                  }
-                  if (value === "__custom__") {
-                    setTruckDriverCustom(true);
-                    if (driverChoices.some((d) => d.name === truckDriverName)) {
-                      setTruckDriverName("");
-                      setTruckDriverPhone("");
-                    }
-                    return;
-                  }
-                  const match = driverChoices.find((d) => d.name === value);
-                  setTruckDriverCustom(false);
-                  setTruckDriverName(value);
-                  setTruckDriverPhone(match?.phone || "");
-                }}
-              >
-                <option value="">No default driver</option>
-                {driverChoices.length === 0 ? (
-                  <option value="" disabled>
-                    No Logistics / Driver logins yet — create one in Team logins
-                  </option>
-                ) : (
-                  driverChoices.map((driver) => (
-                    <option key={driver.name} value={driver.name}>
-                      {driver.name}
-                      {driver.phone ? ` · ${driver.phone}` : ""}
-                    </option>
-                  ))
-                )}
-                <option value="__custom__">Other name (type below)</option>
-              </select>
-              <span className="text-[11px] text-muted-foreground">
-                Create Logistics / Driver accounts in Team logins, then assign them to the vehicle
-                here. Dispatch will use this driver by default.
-              </span>
-            </label>
-
-            {truckDriverCustom ? (
-              <div className="grid grid-cols-2 gap-3">
-                <label className="drawer-field">
-                  Driver name
-                  <input
-                    value={truckDriverName}
-                    onChange={(e) => setTruckDriverName(e.target.value)}
-                    placeholder="e.g. Mahesh Patel"
-                  />
-                </label>
-                <label className="drawer-field">
-                  Driver contact phone
-                  <input
-                    value={truckDriverPhone}
-                    onChange={(e) => setTruckDriverPhone(e.target.value)}
-                    placeholder="+91 98450 11223"
-                  />
-                </label>
-              </div>
-            ) : null}
 
             <div className="flex gap-3 pt-4">
               <Button

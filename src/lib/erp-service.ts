@@ -4338,9 +4338,12 @@ export async function createVehicle(
   const actor = await requireAnyPermission(["admin.manage", "orders.approve"]);
   const author = payload.creatorName || creatorName || actor.name;
   const vehicleName = payload.name?.trim() || payload.makeModel?.trim() || "Commercial Truck";
+  // "all" is a UI filter only — companies.id FK allows asian|avighna|ganesh|atharva or null (shared).
+  const companyId =
+    !payload.companyId || payload.companyId === "all" ? undefined : payload.companyId;
   const newVehicle: DBVehicle = {
     id: `FL-${Math.floor(100 + Math.random() * 900)}`,
-    company_id: payload.companyId || "asian",
+    company_id: companyId,
     name: vehicleName,
     make_model: vehicleName,
     plate_number: payload.plateNumber.trim().toUpperCase(),
@@ -4353,38 +4356,52 @@ export async function createVehicle(
     created_at: new Date().toISOString(),
   };
 
-  try {
-    const { data, error } = await supabase
-      .from("vehicles")
-      .insert({
-        id: newVehicle.id,
-        company_id: newVehicle.company_id,
-        name: newVehicle.name,
-        plate_number: newVehicle.plate_number,
-        status: newVehicle.status,
-        driver_name: newVehicle.driver_name,
-        driver_phone: newVehicle.driver_phone,
-        capacity: newVehicle.capacity,
-      })
-      .select()
-      .single();
-
-    if (!error && data) {
-      await logAudit({
-        userName: author,
-        companyId: newVehicle.company_id,
-        module: "fleet",
-        action: "vehicle_created",
-        recordId: newVehicle.id,
-        description: `${author} added vehicle ${newVehicle.name} (${newVehicle.plate_number}) with status "${newVehicle.status}"`,
-      });
-      return mapVehicle(data as Record<string, unknown>);
-    }
-  } catch (err) {
-    console.warn("Supabase createVehicle notice:", err);
+  if (missingTables.has("vehicles")) {
+    fallbackVehicles.unshift(newVehicle);
+    await logAudit({
+      userName: author,
+      companyId: newVehicle.company_id,
+      module: "fleet",
+      action: "vehicle_created",
+      recordId: newVehicle.id,
+      description: `${author} added vehicle ${newVehicle.name} (${newVehicle.plate_number}) with status "${newVehicle.status}"`,
+    });
+    return newVehicle;
   }
 
-  fallbackVehicles.unshift(newVehicle);
+  const { data, error } = await supabase
+    .from("vehicles")
+    .insert({
+      id: newVehicle.id,
+      company_id: newVehicle.company_id ?? null,
+      name: newVehicle.name,
+      plate_number: newVehicle.plate_number,
+      status: newVehicle.status,
+      driver_name: newVehicle.driver_name ?? null,
+      driver_phone: newVehicle.driver_phone ?? null,
+      capacity: newVehicle.capacity,
+    })
+    .select()
+    .single();
+
+  if (tableMissing(error)) {
+    missingTables.add("vehicles");
+    fallbackVehicles.unshift(newVehicle);
+    await logAudit({
+      userName: author,
+      companyId: newVehicle.company_id,
+      module: "fleet",
+      action: "vehicle_created",
+      recordId: newVehicle.id,
+      description: `${author} added vehicle ${newVehicle.name} (${newVehicle.plate_number}) with status "${newVehicle.status}"`,
+    });
+    return newVehicle;
+  }
+
+  if (error || !data) {
+    throw new Error(error?.message || "Could not save vehicle to the database.");
+  }
+
   await logAudit({
     userName: author,
     companyId: newVehicle.company_id,
@@ -4393,7 +4410,7 @@ export async function createVehicle(
     recordId: newVehicle.id,
     description: `${author} added vehicle ${newVehicle.name} (${newVehicle.plate_number}) with status "${newVehicle.status}"`,
   });
-  return newVehicle;
+  return mapVehicle(data as Record<string, unknown>);
 }
 
 export async function updateVehicle(
@@ -4418,7 +4435,10 @@ export async function updateVehicle(
     cleanUpdates["driver_name"] = updates.driverName;
   if (updates.driverPhone && !cleanUpdates["driver_phone"])
     cleanUpdates["driver_phone"] = updates.driverPhone;
-  if (updates.companyId && !cleanUpdates["company_id"]) cleanUpdates["company_id"] = updates.companyId;
+  if (updates.companyId !== undefined) {
+    cleanUpdates["company_id"] =
+      !updates.companyId || updates.companyId === "all" ? null : updates.companyId;
+  }
 
   delete cleanUpdates["makeModel"];
   delete cleanUpdates["plateNumber"];
