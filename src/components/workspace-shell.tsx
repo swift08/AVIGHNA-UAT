@@ -917,14 +917,18 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
             </SheetHeader>
 
             {/* Mobile Company Switcher */}
-            <div className="p-3 border-b border-border bg-muted/20">
-              <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block mb-1.5">
+            <div className="mobile-nav-company p-3 border-b border-border bg-muted/20">
+              <label
+                htmlFor="mobile-operating-company"
+                className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block mb-1.5"
+              >
                 Operating Company
               </label>
               <select
+                id="mobile-operating-company"
                 value={company}
                 onChange={(e) => setCompany(e.target.value as CompanyId)}
-                className="w-full text-xs font-semibold h-9 px-2.5 rounded-lg border border-border bg-card"
+                className="mobile-nav-company-select w-full min-w-0 max-w-full text-xs font-semibold h-10 px-2.5 rounded-lg border border-border bg-card box-border"
               >
                 <option value="all">All Companies (Unified)</option>
                 {companies.map((c) => (

@@ -1669,6 +1669,19 @@
   padding: 0 13px !important;
   height: 40px !important;
 }
+.mobile-nav-company {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+}
+.mobile-nav-company-select {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
 
 @media (max-width: 768px) {
   .sidebar {
@@ -2361,10 +2374,19 @@ html.driver-mobile .content [class*="min-w-"] {
   max-width: 100%;
 }
 html.driver-mobile .mobile-nav-sheet {
-  width: 50vw !important;
-  max-width: 50vw !important;
+  /* Stay inside the centered phone shell, not 50% of the desktop viewport. */
+  width: var(--phone-shell-width) !important;
+  max-width: var(--phone-shell-width) !important;
   left: 0 !important;
-  right: auto !important;
+  right: 0 !important;
+  margin-inline: auto !important;
+}
+html.driver-mobile .mobile-nav-company,
+html.driver-mobile .mobile-nav-company-select {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
 }
 html.driver-mobile [role="dialog"].right-0 {
   width: min(430px, 100vw) !important;
@@ -2396,17 +2418,18 @@ html.field-native .mobile-bottom-nav {
   right: 0 !important;
 }
 html.field-native .mobile-nav-sheet {
-  width: 50vw !important;
-  max-width: 50vw !important;
+  width: min(86vw, 360px) !important;
+  max-width: min(86vw, 360px) !important;
   left: 0 !important;
   right: auto !important;
   padding-top: max(20px, env(safe-area-inset-top, 12px)) !important;
 }
 html.driver-mobile .mobile-nav-sheet {
-  width: 50vw !important;
-  max-width: 50vw !important;
+  width: var(--phone-shell-width) !important;
+  max-width: var(--phone-shell-width) !important;
   left: 0 !important;
-  right: auto !important;
+  right: 0 !important;
+  margin-inline: auto !important;
 }
 html.field-native [role="dialog"].right-0,
 html.driver-mobile [role="dialog"].right-0,
