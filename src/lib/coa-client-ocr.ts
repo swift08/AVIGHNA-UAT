@@ -27,6 +27,11 @@ export function isCoaImageFile(file: File) {
   return /\.(jpe?g|png|webp|gif|bmp)$/i.test(file.name || "");
 }
 
+export function isPdfFile(file: File) {
+  if (file.type === "application/pdf") return true;
+  return /\.pdf$/i.test(file.name || "");
+}
+
 export function guessCoaMimeType(file: File) {
   if (file.type && file.type !== "application/octet-stream") {
     return file.type === "image/jpg" ? "image/jpeg" : file.type;
@@ -37,6 +42,55 @@ export function guessCoaMimeType(file: File) {
   if (/\.pdf$/i.test(name)) return "application/pdf";
   if (/\.jpe?g$/i.test(name)) return "image/jpeg";
   return "image/jpeg";
+}
+
+/**
+ * Extract selectable text from a digital PDF in the browser (no server needed).
+ * Uses pdfjs with workers disabled so CSP `script-src 'self'` still works.
+ */
+export async function extractPdfTextInBrowser(file: File): Promise<{
+  text: string;
+  error?: string;
+}> {
+  if (!isPdfFile(file)) {
+    return { text: "", error: "Not a PDF file." };
+  }
+  try {
+    const data = new Uint8Array(await file.arrayBuffer());
+    const pdfjs = await import("pdfjs-dist");
+    const loadingTask = pdfjs.getDocument({
+      data,
+      disableWorker: true,
+      isEvalSupported: false,
+      useSystemFonts: true,
+    } as never);
+    const pdf = await loadingTask.promise;
+    const pages: string[] = [];
+    const maxPages = Math.min(pdf.numPages, 8);
+    for (let i = 1; i <= maxPages; i += 1) {
+      const page = await pdf.getPage(i);
+      const content = await page.getTextContent();
+      const line = (content.items as Array<{ str?: string }>)
+        .map((item) => item.str || "")
+        .join(" ");
+      if (line.trim()) pages.push(line);
+    }
+    const text = pages.join("\n").replace(/[ \t]+\n/g, "\n").trim();
+    return {
+      text,
+      ...(text
+        ? {}
+        : {
+            error:
+              "This PDF has no selectable text (likely a scan). Upload a clearer photo, or a text PDF.",
+          }),
+    };
+  } catch (err) {
+    return {
+      text: "",
+      error: err instanceof Error ? err.message : "Could not read PDF text in the browser.",
+    };
+  }
 }
 
 /** Downscale + contrast phone photos so document OCR stays readable. */

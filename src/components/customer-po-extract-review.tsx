@@ -19,8 +19,10 @@ import {
 } from "@/lib/coa-ocr";
 import {
   extractCoaInBrowser,
+  extractPdfTextInBrowser,
   guessCoaMimeType,
   isCoaImageFile,
+  isPdfFile,
 } from "@/lib/coa-client-ocr";
 import { extractCoaDocument } from "@/lib/coa-service";
 import type { RoleType } from "@/lib/auth-service";
@@ -212,31 +214,48 @@ export function CustomerPoExtractReviewSheet({
         let ocrText = "";
         let browserError: string | undefined;
 
-        if (isCoaImageFile(file)) {
+        if (isPdfFile(file)) {
+          const pdf = await extractPdfTextInBrowser(file);
+          if (cancelled) return;
+          ocrText = pdf.text || "";
+          browserError = pdf.error;
+        } else if (isCoaImageFile(file)) {
           const browser = await extractCoaInBrowser(file);
           if (cancelled) return;
           ocrText = browser.text || "";
           browserError = browser.error;
         }
 
-        const res = await extractCoaDocument({
-          data: {
-            actorRole,
-            fileName: file.name,
-            mimeType,
-            base64: encoded,
-            companyId: companyId === "all" ? "asian" : companyId,
-            ...(ocrText.trim() ? { ocrText } : {}),
-          },
-        });
-        if (cancelled) return;
-
-        // Prefer the longest OCR corpus (browser multi-pass often beats server for photos).
         let sourceText = ocrText;
-        if (res.ok && res.text?.trim() && res.text.length > sourceText.length) {
+        let serverExtraction: Awaited<ReturnType<typeof extractCoaDocument>> | null = null;
+        try {
+          const res = await extractCoaDocument({
+            data: {
+              actorRole,
+              fileName: file.name,
+              mimeType,
+              base64: encoded,
+              companyId: companyId === "all" ? "asian" : companyId,
+              ...(ocrText.trim() ? { ocrText } : {}),
+            },
+          });
+          if (cancelled) return;
+          serverExtraction = res;
+        } catch (serverErr) {
+          if (!sourceText.trim()) {
+            setWarning(
+              serverErr instanceof Error
+                ? serverErr.message
+                : browserError || "Could not auto-read this PO. Enter details manually.",
+            );
+          }
+        }
+
+        const res = serverExtraction;
+        if (res?.ok && res.text?.trim() && res.text.length > sourceText.length) {
           sourceText = res.text;
         }
-        if (res.ok) {
+        if (res?.ok) {
           const finalized = finalizeCoaExtraction(res.extraction, sourceText);
           sourceText = [
             sourceText,
@@ -252,14 +271,14 @@ export function CustomerPoExtractReviewSheet({
         } else if (!sourceText.trim()) {
           setWarning(
             browserError ||
-              res.error ||
+              (res && !res.ok ? res.error : null) ||
               "Could not auto-read this PO. Enter details manually, then confirm.",
           );
         }
 
         const fields = extractCustomerPoFields(sourceText || ocrText || "");
         // Prefer structured COA fields when customer-PO heuristics are empty.
-        if (res.ok) {
+        if (res?.ok) {
           if (!fields.productName.value && res.extraction.productName.value) {
             fields.productName = res.extraction.productName;
           }

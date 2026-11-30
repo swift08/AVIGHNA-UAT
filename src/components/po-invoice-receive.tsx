@@ -14,6 +14,7 @@ import {
   extractCustomerPoFields,
   extractInvoiceAmountFromText,
   extractPurchaseInvoiceRefs,
+  extractTallyInvoiceLineFields,
   fieldStatus,
   finalizeCoaExtraction,
   mergeCoaExtractions,
@@ -25,8 +26,10 @@ import {
 } from "@/lib/coa-ocr";
 import {
   extractCoaInBrowser,
+  extractPdfTextInBrowser,
   guessCoaMimeType,
   isCoaImageFile,
+  isPdfFile,
 } from "@/lib/coa-client-ocr";
 import { extractCoaDocument } from "@/lib/coa-service";
 import { patchPurchaseOrderDocumentMeta } from "@/lib/po-documents";
@@ -202,49 +205,46 @@ export function PoInvoiceReceiveSheet({
 
   const applyOcrToReceive = (sourceText: string, base: CoaExtraction) => {
     if (!po) return;
-    let next = finalizeCoaExtraction(base, sourceText);
     const refs = extractPurchaseInvoiceRefs(sourceText);
+    const tally = extractTallyInvoiceLineFields(sourceText);
     const poFields = extractCustomerPoFields(sourceText);
     const amountField = extractInvoiceAmountFromText(sourceText);
 
-    if (refs.invoiceNumber.value && !next.invoiceNumber.value) {
-      next.invoiceNumber = refs.invoiceNumber;
+    let next = { ...base };
+    // Apply invoice-specific fields before COA finalize (which can rewrite product names).
+    if (tally.productName.value) next.productName = tally.productName;
+    else if (poFields.productName.value && !/^no\.?$/i.test(poFields.productName.value)) {
+      next.productName = poFields.productName;
     }
-    if (refs.ewayBillNumber.value && !next.ewayBillNumber.value) {
-      next.ewayBillNumber = refs.ewayBillNumber;
-    }
-    if (refs.invoiceDate.value && !next.invoiceDate.value) {
+    if (tally.quantity.value) next.dispatchQuantity = tally.quantity;
+    else if (poFields.quantity.value) next.dispatchQuantity = poFields.quantity;
+    if (tally.batchNumber.value) next.batchNumber = tally.batchNumber;
+    if (refs.invoiceNumber.value) next.invoiceNumber = refs.invoiceNumber;
+    if (refs.ewayBillNumber.value) next.ewayBillNumber = refs.ewayBillNumber;
+    if (refs.invoiceDate.value) {
       next.invoiceDate = {
         value: normalizeDateValue(refs.invoiceDate.value) || refs.invoiceDate.value,
         confidence: refs.invoiceDate.confidence,
       };
-    }
-    if (poFields.poDate.value && !next.invoiceDate.value) {
+    } else if (poFields.poDate.value) {
       next.invoiceDate = {
         value: normalizeDateValue(poFields.poDate.value) || poFields.poDate.value,
         confidence: poFields.poDate.confidence,
       };
     }
-    if (poFields.productName.value && !next.productName.value) {
-      next.productName = poFields.productName;
-    }
-    if (poFields.quantity.value && !next.dispatchQuantity.value) {
-      next.dispatchQuantity = poFields.quantity;
-    }
-    if (amountField.value) {
-      next.invoiceAmount = amountField;
-    } else if (poFields.rate.value && poFields.quantity.value) {
-      const q = parseQuantityNumber(poFields.quantity.value);
-      const r = parseQuantityNumber(poFields.rate.value);
-      if (q > 0 && r > 0) {
-        next.invoiceAmount = {
-          value: String(Math.round(q * r * 100) / 100),
-          confidence: 0.6,
-        };
-      }
-    }
+    if (tally.invoiceAmount.value) next.invoiceAmount = tally.invoiceAmount;
+    else if (amountField.value) next.invoiceAmount = amountField;
 
-    // Prefer PO catalog product / supplier when OCR is vague.
+    next = finalizeCoaExtraction(next, sourceText);
+    // Restore invoice product if finalize forced Anhydrous on a Monohydrate bill.
+    if (tally.productName.value) next.productName = tally.productName;
+    if (tally.batchNumber.value && !next.batchNumber.value) {
+      next.batchNumber = tally.batchNumber;
+    }
+    if (refs.invoiceNumber.value) next.invoiceNumber = refs.invoiceNumber;
+    if (refs.ewayBillNumber.value) next.ewayBillNumber = refs.ewayBillNumber;
+    if (tally.invoiceAmount.value) next.invoiceAmount = tally.invoiceAmount;
+
     if (!next.productName.value?.trim()) {
       next.productName = { value: po.product_name, confidence: 0.9 };
     }
@@ -255,14 +255,13 @@ export function PoInvoiceReceiveSheet({
       next.unit = { value: po.unit, confidence: 0.9 };
     }
 
-    next = finalizeCoaExtraction(next, sourceText);
     setExtraction(next);
 
     const resolved = resolvedReceiveQuantity(next);
     let qty =
-      resolved.quantity > 0
-        ? resolved.quantity
-        : parseQuantityNumber(poFields.quantity.value);
+      parseQuantityNumber(tally.quantity.value) ||
+      resolved.quantity ||
+      parseQuantityNumber(poFields.quantity.value);
     if (qty > 0) {
       qty = Math.min(qty, remaining || qty);
       setReceiveQty(String(qty));
@@ -302,7 +301,11 @@ export function PoInvoiceReceiveSheet({
       let browserExtraction: CoaExtraction | null = null;
       let browserError: string | undefined;
 
-      if (isCoaImageFile(file)) {
+      if (isPdfFile(file)) {
+        const pdf = await extractPdfTextInBrowser(file);
+        ocrText = pdf.text || "";
+        browserError = pdf.error;
+      } else if (isCoaImageFile(file)) {
         const browser = await extractCoaInBrowser(file);
         ocrText = browser.text || "";
         browserError = browser.error;
@@ -312,35 +315,54 @@ export function PoInvoiceReceiveSheet({
       let next = browserExtraction;
       let sourceText = ocrText;
       if (actorRole) {
-        const res = await extractCoaDocument({
-          data: {
-            actorRole,
-            fileName: file.name,
-            mimeType,
-            base64: encoded,
-            companyId: po.company_id || "asian",
-            ...(ocrText.trim() ? { ocrText } : {}),
-          },
-        });
-        if (res.ok) {
-          next = next ? mergeCoaExtractions(next, res.extraction) : res.extraction;
-          if (res.text?.trim() && res.text.length > sourceText.length) {
-            sourceText = res.text;
+        try {
+          const res = await extractCoaDocument({
+            data: {
+              actorRole,
+              fileName: file.name,
+              mimeType,
+              base64: encoded,
+              companyId: po.company_id || "asian",
+              ...(ocrText.trim() ? { ocrText } : {}),
+            },
+          });
+          if (res.ok) {
+            next = next ? mergeCoaExtractions(next, res.extraction) : res.extraction;
+            if (res.text?.trim() && res.text.length > sourceText.length) {
+              sourceText = res.text;
+            }
+          } else if (!sourceText.trim()) {
+            setOcrWarning(
+              browserError ||
+                res.error ||
+                "Could not auto-read this invoice. Enter details manually, then confirm.",
+            );
           }
-        } else if (!sourceText.trim()) {
-          setOcrWarning(
-            browserError ||
-              res.error ||
-              "Could not auto-read this invoice. Enter details manually, then confirm.",
-          );
+        } catch (serverErr) {
+          // Browser PDF text is enough — don't block receive on server OCR failure.
+          if (!sourceText.trim()) {
+            setOcrWarning(
+              serverErr instanceof Error
+                ? serverErr.message
+                : browserError || "Server OCR failed. Enter details manually.",
+            );
+          }
         }
       } else if (!sourceText.trim()) {
         setOcrWarning("Sign in to auto-read the invoice, or enter details manually.");
       }
 
+      if (!sourceText.trim() && browserError) {
+        setOcrWarning(browserError);
+      }
+
       applyOcrToReceive(sourceText, next || seedFromPo());
       setStage("review");
-      toast.message("Review extracted invoice details — confirm if correct.");
+      toast.message(
+        sourceText.trim()
+          ? "Review extracted invoice details — confirm if correct."
+          : "Could not read text from file — enter details, then confirm.",
+      );
     } catch (err) {
       setOcrWarning(err instanceof Error ? err.message : "Could not read invoice.");
       setExtraction(seedFromPo());
