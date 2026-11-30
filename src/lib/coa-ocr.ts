@@ -726,6 +726,103 @@ export function extractCustomerPoFields(text: string): {
     }
   }
 
+  // Vijaykant-style first: "Ghee Culture … 50 EA  2,700.00"
+  if (!productName.value || !quantity.value || !rate.value) {
+    const culture = corpus.match(
+      /((?:Ghee|Curd)\s+Culture[^\n]{0,60})\s*[\s\S]{0,100}?([0-9]+(?:\.\d+)?)\s+(?:EA|NOS?|PCS?)\s+([0-9]{1,3}(?:,[0-9]{3})*(?:\.\d{1,2})?)/i,
+    );
+    if (culture) {
+      const pname = normalizeCustomerPoProductName(
+        culture[1].replace(/\n.*/g, " ").replace(/\s+/g, " ").trim(),
+      );
+      const qn = parseQuantityNumber(culture[2]);
+      const rn = parseQuantityNumber(culture[3]);
+      if (!productName.value && pname) productName = { value: pname, confidence: 0.9 };
+      if (!quantity.value && qn > 0 && qn <= 500000) {
+        quantity = { value: String(qn), confidence: 0.9 };
+      }
+      if (!rate.value && rn > 0 && rn < 500000) {
+        rate = { value: String(rn), confidence: 0.9 };
+      }
+    }
+  }
+
+  // Any line item (not only catalog products): Dairy Classic / Meghraj / etc.
+  if (!productName.value || !quantity.value || !rate.value) {
+    // "Dohler Pista 901157 10 L 757.00 7,570.00" — require space before UOM (avoid 200U)
+    const freeLine = corpus.match(
+      /\n([A-Za-z][A-Za-z0-9 .'\-]{2,50}?)\s+(\d+(?:\.\d+)?)\s+(?:L|LTR|LITRE|KG|KGS|Kg|EA|NOS?|PCS?)\b\s+([0-9]{1,3}(?:,[0-9]{3})*(?:\.\d{1,2})?|[0-9]+(?:\.\d{1,2})?)/i,
+    );
+    if (freeLine) {
+      const pname = normalizeCustomerPoProductName(freeLine[1]);
+      const qn = parseQuantityNumber(freeLine[2]);
+      const rn = parseQuantityNumber(freeLine[3]);
+      const looksLikeCode = /^[A-Z]{2,5}-?\d+$/i.test(pname || "");
+      if (!productName.value && pname && !looksLikeCode) {
+        productName = { value: pname, confidence: 0.88 };
+      }
+      if (!quantity.value && qn > 0 && qn <= 500000) {
+        quantity = { value: String(qn), confidence: 0.88 };
+      }
+      if (!rate.value && rn > 0 && rn < 500000) {
+        rate = { value: String(rn), confidence: 0.88 };
+      }
+    }
+  }
+
+  // Delivery schedule: "Dohler Pista 901157 10.00 30.11.2026"
+  if (!productName.value || !quantity.value) {
+    const deliv = corpus.match(
+      /Material\s+Quantity\s+Need\s+by\s+Date\s*\n+([A-Za-z][^\n]{2,60}?)\s+(\d+(?:\.\d+)?)\s+\d{1,2}[./\-]\d{1,2}/i,
+    );
+    if (deliv) {
+      const pname = normalizeCustomerPoProductName(deliv[1].replace(/\s+\d{4,8}\s*$/, "").trim());
+      const qn = parseQuantityNumber(deliv[2]);
+      if (!productName.value && pname) productName = { value: pname, confidence: 0.9 };
+      if (!quantity.value && qn > 0 && qn <= 500000) {
+        quantity = { value: String(qn), confidence: 0.9 };
+      }
+    }
+  }
+
+  // Meghraj / Atharva: "1 PANIPURI SEASONIMG KG 250 246 61,500.00"
+  if (!productName.value || !quantity.value || !rate.value) {
+    const particular = corpus.match(
+      /(?:Particular|Material\s*Description|Item\s*Description)[^\n]*\n+\s*\d+\s+([A-Za-z][A-Za-z0-9 .'\-]{2,50}?)\s+(?:KG|KGS|Kg|L|EA|NOS?)\s+([0-9]+(?:\.\d+)?)\s+([0-9]+(?:\.\d+)?)/i,
+    );
+    if (particular) {
+      const pname = normalizeCustomerPoProductName(particular[1]);
+      const qn = parseQuantityNumber(particular[2]);
+      const rn = parseQuantityNumber(particular[3]);
+      if (!productName.value && pname) productName = { value: pname, confidence: 0.9 };
+      if (!quantity.value && qn > 0 && qn <= 500000) {
+        quantity = { value: String(qn), confidence: 0.9 };
+      }
+      if (!rate.value && rn > 0 && rn < 500000) {
+        rate = { value: String(rn), confidence: 0.9 };
+      }
+    }
+  }
+
+  // Same table without header anchor (first numbered row)
+  if (!productName.value || !quantity.value || !rate.value) {
+    const row = corpus.match(
+      /^\s*\d+\s+([A-Za-z][A-Za-z0-9 .'\-]{2,50}?)\s+(?:KG|KGS|Kg|L|EA)\s+([0-9]+(?:\.\d+)?)\s+([0-9]+(?:\.\d+)?)/im,
+    );
+    if (row) {
+      const pname = normalizeCustomerPoProductName(row[1]);
+      const qn = parseQuantityNumber(row[2]);
+      const rn = parseQuantityNumber(row[3]);
+      if (!productName.value && pname) productName = { value: pname, confidence: 0.86 };
+      if (!quantity.value && qn > 0 && qn <= 500000) {
+        quantity = { value: String(qn), confidence: 0.86 };
+      }
+      if (!rate.value && rn > 0 && rn < 500000) {
+        rate = { value: String(rn), confidence: 0.86 };
+      }
+    }
+  }
+
   // Fall back to Tally invoice parser for remaining gaps
   const tallyLine = extractTallyInvoiceLineFields(corpus);
   if (!productName.value && tallyLine.productName.value) productName = tallyLine.productName;
