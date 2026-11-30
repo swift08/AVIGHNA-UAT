@@ -13,11 +13,7 @@ import {
   Package,
   ShoppingBag,
   SlidersHorizontal,
-  Target,
-  TrendingUp,
   Truck,
-  UserCheck,
-  Users,
   Wallet,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -38,6 +34,8 @@ import { useWorkspace } from "@/components/workspace-provider";
 import { CompanyLogo } from "@/components/workspace-shell";
 import { RevenueChart } from "@/components/revenue-chart";
 import { TaskWorkspace } from "@/components/task-workspace";
+import { SupervisorDesk } from "@/components/supervisor-desk";
+import { PageHeader } from "@/components/page-header";
 import { companies, money } from "@/lib/workspace-data";
 import { scopeForDriver } from "@/lib/driver-scope";
 import {
@@ -77,18 +75,6 @@ function todayKey() {
   return `${y}-${m}-${day}`;
 }
 
-function shiftDayKey(daysBack: number) {
-  const d = new Date();
-  d.setHours(0, 0, 0, 0);
-  d.setDate(d.getDate() - daysBack);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
-}
-
-type SalesOrderRange = "today" | "5days" | "1month" | "custom";
-
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
@@ -113,14 +99,14 @@ function Overview() {
     currentUser?.role === "supervisor" ||
     Boolean(currentUser?.roleName?.toLowerCase().includes("supervisor"));
   const isSales = currentUser?.role === "sales";
+  const isLogistics = currentUser?.role === "logistics";
+  const isSuperAdmin =
+    currentUser?.role === "super_admin" || Boolean(currentUser && hasPermission("*"));
   const [period, setPeriod] = useState("This year");
   const [customize, setCustomize] = useState(false);
   const [showTasks, setShowTasks] = useState(true);
   const [showCompanies, setShowCompanies] = useState(true);
   const [showAttention, setShowAttention] = useState(true);
-  const [salesOrderRange, setSalesOrderRange] = useState<SalesOrderRange>("today");
-  const [salesCustomFrom, setSalesCustomFrom] = useState(() => todayKey());
-  const [salesCustomTo, setSalesCustomTo] = useState(() => todayKey());
 
   const [dbOrders, setDbOrders] = useState<DBOrder[]>([]);
   const [dbInvoices, setDbInvoices] = useState<DBInvoice[]>([]);
@@ -299,701 +285,57 @@ function Overview() {
     .filter((p) => !["Rejected", "Received"].includes(p.status))
     .reduce((sum, p) => sum + (Number(p.total_amount) || 0), 0);
 
-  const paymentsDueCount = useMemo(
-    () => dbInvoices.filter((i) => i.status !== "Paid" && Number(i.remaining_amount) > 0).length,
-    [dbInvoices],
+  const outForDeliveryCount = useMemo(
+    () => dbOrders.filter((o) => o.status === "Out for delivery").length,
+    [dbOrders],
+  );
+  const leadsActiveCount = useMemo(
+    () => dbLeads.filter((l) => l.stage === "Qualified" || l.stage === "Follow-up").length,
+    [dbLeads],
   );
 
-  const salesRecentOrders = useMemo(() => {
-    const end = todayKey();
-    let start = end;
-    if (salesOrderRange === "5days") start = shiftDayKey(4); // today + prior 4 = 5 days
-    else if (salesOrderRange === "1month") start = shiftDayKey(29);
-    else if (salesOrderRange === "custom") {
-      start = salesCustomFrom || end;
-      const customEnd = salesCustomTo || end;
-      return dbOrders
-        .filter((o) => {
-          const key = orderDayKey(o);
-          if (!key) return false;
-          return key >= start && key <= customEnd;
-        })
-        .slice()
-        .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
-    }
-    return dbOrders
-      .filter((o) => {
-        const key = orderDayKey(o);
-        if (!key) return false;
-        return key >= start && key <= end;
-      })
-      .slice()
-      .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
-  }, [dbOrders, salesOrderRange, salesCustomFrom, salesCustomTo]);
+  const deskRole =
+    isSales
+      ? ("sales" as const)
+      : isLogistics
+        ? ("logistics" as const)
+        : isSupervisor
+          ? ("supervisor" as const)
+          : isSuperAdmin
+            ? ("super_admin" as const)
+            : null;
 
-  const salesRangeLabel =
-    salesOrderRange === "today"
-      ? "Today"
-      : salesOrderRange === "5days"
-        ? "Last 5 days"
-        : salesOrderRange === "1month"
-          ? "Last 1 month"
-          : salesCustomFrom && salesCustomTo
-            ? `${salesCustomFrom} → ${salesCustomTo}`
-            : "Custom dates";
-
-  if (isSales) {
-    const firstName = currentUser ? currentUser.name.split(" ")[0] : "Sales";
+  if (deskRole) {
+    const firstName = currentUser
+      ? currentUser.name.split(" ")[0]
+      : deskRole === "sales"
+        ? "Sales"
+        : deskRole === "logistics"
+          ? "Logistics"
+          : deskRole === "super_admin"
+            ? "Admin"
+            : "Supervisor";
     return (
-      <main className="content">
-        <div className="heading-row flex flex-wrap items-end justify-between gap-4 min-w-0">
-          <div className="min-w-0 flex-1">
-            <p className="eyebrow mb-2">Sales</p>
-            <h1 className="page-heading">
-              Good morning, {firstName}{" "}
-              <span className="font-normal text-primary">↗</span>
-            </h1>
-            <p className="mt-2 text-sm text-muted-foreground max-w-xl">
-              Use the bottom buttons: Visits · Orders · Customers · Payments.
-            </p>
-          </div>
-        </div>
-
-        <div className="kpi-grid">
-          <div className="kpi">
-            <div className="flex items-center justify-between gap-2 min-w-0">
-              <p className="text-xs font-semibold text-muted-foreground truncate">Active orders</p>
-              <ShoppingBag className="kpi-icon shrink-0" />
-            </div>
-            <p className="kpi-value">{activeOrdersCount}</p>
-            <span className="trend">Open now</span>
-          </div>
-          <div className="kpi">
-            <div className="flex items-center justify-between gap-2 min-w-0">
-              <p className="text-xs font-semibold text-muted-foreground truncate">
-                Waiting approval
-              </p>
-              <Clock className="kpi-icon shrink-0" />
-            </div>
-            <p className="kpi-value">{approvalsWaitingCount}</p>
-            <span className="trend">With boss</span>
-          </div>
-          <div className="kpi">
-            <div className="flex items-center justify-between gap-2 min-w-0">
-              <p className="text-xs font-semibold text-muted-foreground truncate">Orders today</p>
-              <CalendarDays className="kpi-icon shrink-0" />
-            </div>
-            <p className="kpi-value">{todaysOrders.length}</p>
-            <span className="trend">Today</span>
-          </div>
-          {hasPermission("payments.record") && (
-            <div className="kpi">
-              <div className="flex items-center justify-between gap-2 min-w-0">
-                <p className="text-xs font-semibold text-muted-foreground truncate">To collect</p>
-                <CreditCard className="kpi-icon shrink-0" />
-              </div>
-              <p className="kpi-value">{paymentsDueCount}</p>
-              <span className="trend">Payments due</span>
-            </div>
-          )}
-          {hasPermission("leads.view") && (
-            <>
-              <div className="kpi">
-                <div className="flex items-center justify-between gap-2 min-w-0">
-                  <p className="text-xs font-semibold text-muted-foreground truncate">
-                    Active deals
-                  </p>
-                  <Users className="kpi-icon shrink-0" />
-                </div>
-                <p className="kpi-value">{dbLeads.length}</p>
-                <span className="trend">Commercial prospects</span>
-              </div>
-              <div className="kpi">
-                <div className="flex items-center justify-between gap-2 min-w-0">
-                  <p className="text-xs font-semibold text-muted-foreground truncate">
-                    Pipeline value
-                  </p>
-                  <TrendingUp className="kpi-icon shrink-0" />
-                </div>
-                <p className="kpi-value">
-                  {money(dbLeads.reduce((sum, l) => sum + (Number(l.estimated_value) || 0), 0))}
-                </p>
-                <span className="trend">Estimated potential</span>
-              </div>
-              <div className="kpi">
-                <div className="flex items-center justify-between gap-2 min-w-0">
-                  <p className="text-xs font-semibold text-muted-foreground truncate">
-                    In qualification
-                  </p>
-                  <Target className="kpi-icon shrink-0" />
-                </div>
-                <p className="kpi-value">
-                  {dbLeads.filter((l) => l.stage === "Qualified" || l.stage === "Follow-up").length}
-                </p>
-                <span className="trend">Qualified & follow-ups</span>
-              </div>
-              <div className="kpi">
-                <div className="flex items-center justify-between gap-2 min-w-0">
-                  <p className="text-xs font-semibold text-muted-foreground truncate">Converted</p>
-                  <UserCheck className="kpi-icon shrink-0" />
-                </div>
-                <p className="kpi-value">
-                  {dbLeads.filter((l) => l.stage === "Converted").length}{" "}
-                  <span className="text-xs font-bold text-primary">
-                    (
-                    {dbLeads.length > 0
-                      ? Math.round(
-                          (dbLeads.filter((l) => l.stage === "Converted").length / dbLeads.length) *
-                            100,
-                        )
-                      : 0}
-                    %)
-                  </span>
-                </p>
-                <span className="trend">Active customers</span>
-              </div>
-            </>
-          )}
-        </div>
-
-        <section className="panel">
-          <div className="panel-head flex-wrap items-center justify-between gap-2.5">
-            <div className="min-w-0">
-              <h2 className="panel-title truncate">Recent orders</h2>
-              <p className="mt-0.5 text-xs text-muted-foreground truncate">
-                {salesRecentOrders.length} order{salesRecentOrders.length === 1 ? "" : "s"} ·{" "}
-                {salesRangeLabel}
-              </p>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <select
-                aria-label="Filter recent orders by date"
-                value={salesOrderRange}
-                onChange={(e) => setSalesOrderRange(e.target.value as SalesOrderRange)}
-                className="h-8 rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground"
-              >
-                <option value="today">Today</option>
-                <option value="5days">Last 5 days</option>
-                <option value="1month">Last 1 month</option>
-                <option value="custom">Custom dates</option>
-              </select>
-              <Button
-                asChild
-                variant="outline"
-                size="sm"
-                className="h-8 gap-1.5 px-2.5 text-xs font-semibold shrink-0"
-              >
-                <Link to="/orders">
-                  All orders
-                  <ArrowRight className="size-3" />
-                </Link>
-              </Button>
-            </div>
-          </div>
-
-          {salesOrderRange === "custom" && (
-            <div className="flex flex-wrap items-end gap-3 px-4 sm:px-[23px] pb-3 border-b border-border">
-              <label className="drawer-field !gap-1 min-w-[140px] flex-1">
-                From
-                <input
-                  type="date"
-                  value={salesCustomFrom}
-                  max={salesCustomTo || todayKey()}
-                  onChange={(e) => setSalesCustomFrom(e.target.value)}
-                  className="text-xs"
-                />
-              </label>
-              <label className="drawer-field !gap-1 min-w-[140px] flex-1">
-                To
-                <input
-                  type="date"
-                  value={salesCustomTo}
-                  min={salesCustomFrom || undefined}
-                  max={todayKey()}
-                  onChange={(e) => setSalesCustomTo(e.target.value)}
-                  className="text-xs"
-                />
-              </label>
-            </div>
-          )}
-
-          {salesRecentOrders.length === 0 ? (
-            <p className="px-4 sm:px-[23px] py-10 text-sm text-muted-foreground">
-              No orders for {salesRangeLabel.toLowerCase()}.
-            </p>
-          ) : (
-            <div className="divide-y divide-border">
-              {salesRecentOrders.slice(0, 20).map((o) => (
-                <div
-                  key={o.id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-[23px] py-3.5"
-                >
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-foreground truncate">
-                      {o.customer_name}
-                    </p>
-                    <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
-                      #{o.id}
-                      {orderDayKey(o) ? ` · ${orderDayKey(o)}` : ""}
-                      {o.items_summary ? ` · ${o.items_summary}` : ""}
-                    </p>
-                  </div>
-                  <span
-                    className={`status shrink-0 ${
-                      o.status === "Delivered"
-                        ? "success"
-                        : o.status === "Pending approval" || o.status === "Procuring"
-                          ? "warning"
-                          : "brand"
-                    }`}
-                  >
-                    {o.status}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <div className="mt-[22px]">
-          <section className="panel">
-            <TaskWorkspace compact />
-          </section>
-        </div>
-      </main>
-    );
-  }
-
-  if (isSupervisor) {
-    const firstName = currentUser ? currentUser.name.split(" ")[0] : "Supervisor";
-    const canSeeAmounts = hasPermission("finance.view_amounts");
-    const readyDispatchOrders = dbOrders.filter((o) => o.status === "Ready to dispatch");
-    return (
-      <main className="content">
-        <div className="heading-row flex items-end justify-between gap-5 min-w-0">
-          <div className="min-w-0 flex-1">
-            <p className="eyebrow mb-2">Supervisor desk</p>
-            <h1 className="page-heading">
-              Good morning, {firstName}{" "}
-              <span className="font-normal text-primary">↗</span>
-            </h1>
-            <p className="mt-2 text-xs text-muted-foreground">
-              {selected ? selected.name : "Operations overview"} — orders, inbound, stock,
-              customer payments, and supplier payables.
-            </p>
-          </div>
-          <Button asChild variant="outline" size="sm" className="h-9 text-xs shrink-0">
-            <Link to="/tasks">
-              Open tasks
-              <ArrowRight className="size-3" />
-            </Link>
-          </Button>
-        </div>
-
-        <div className="kpi-grid">
-          <Link to="/orders" className="kpi kpi-link">
-            <div className="flex items-center justify-between gap-2 min-w-0">
-              <p className="text-xs font-semibold text-muted-foreground truncate">
-                Pending orders
-              </p>
-              <ShoppingBag className="kpi-icon shrink-0" />
-            </div>
-            <p className="kpi-value">{pendingOrdersToday.length}</p>
-            <span className="trend">Needs action today</span>
-          </Link>
-          <Link to="/orders" className="kpi kpi-link">
-            <div className="flex items-center justify-between gap-2 min-w-0">
-              <p className="text-xs font-semibold text-muted-foreground truncate">
-                Awaiting approval
-              </p>
-              <Clock className="kpi-icon shrink-0" />
-            </div>
-            <p className="kpi-value">{approvalsWaitingCount}</p>
-            <span className="trend">Approve or procure</span>
-          </Link>
-          <Link to="/logistics" className="kpi kpi-link">
-            <div className="flex items-center justify-between gap-2 min-w-0">
-              <p className="text-xs font-semibold text-muted-foreground truncate">
-                Ready to dispatch
-              </p>
-              <Truck className="kpi-icon shrink-0" />
-            </div>
-            <p className="kpi-value">{pendingDispatchCount}</p>
-            <span className="trend">Waiting for vehicle</span>
-          </Link>
-          <Link to="/purchases" className="kpi kpi-link">
-            <div className="flex items-center justify-between gap-2 min-w-0">
-              <p className="text-xs font-semibold text-muted-foreground truncate">
-                Inbound today
-              </p>
-              <ArrowDownLeft className="kpi-icon shrink-0" />
-            </div>
-            <p className="kpi-value">{inboundExpectedToday.length}</p>
-            <span className="trend">{openInboundPoCount} open PO receipts</span>
-          </Link>
-          <Link to="/inventory" search={{ stock: "reorder" }} className="kpi kpi-link">
-            <div className="flex items-center justify-between gap-2 min-w-0">
-              <p className="text-xs font-semibold text-muted-foreground truncate">
-                Going out of stock
-              </p>
-              <Package className="kpi-icon shrink-0" />
-            </div>
-            <p className="kpi-value">{lowStockCount}</p>
-            <span className="trend">At or below reorder</span>
-          </Link>
-          <Link to="/accounts" className="kpi kpi-link">
-            <div className="flex items-center justify-between gap-2 min-w-0">
-              <p className="text-xs font-semibold text-muted-foreground truncate">
-                Pending payments
-              </p>
-              <CreditCard className="kpi-icon shrink-0" />
-            </div>
-            <p className="kpi-value">{pendingPaymentInvoices.length}</p>
-            <span className="trend">Customer invoices due</span>
-          </Link>
-          {canSeeAmounts && (
-            <Link to="/accounts" className="kpi kpi-link">
-              <div className="flex items-center justify-between gap-2 min-w-0">
-                <p className="text-xs font-semibold text-muted-foreground truncate">
-                  Receivables
-                </p>
-                <Wallet className="kpi-icon shrink-0" />
-              </div>
-              <p className="kpi-value">{money(outstandingAmount)}</p>
-              <span className="trend">Awaiting collection</span>
-            </Link>
-          )}
-          {canSeeAmounts && (
-            <Link to="/purchases" className="kpi kpi-link">
-              <div className="flex items-center justify-between gap-2 min-w-0">
-                <p className="text-xs font-semibold text-muted-foreground truncate">
-                  Supplier payable
-                </p>
-                <FileCheck2 className="kpi-icon shrink-0" />
-              </div>
-              <p className="kpi-value">{money(supplierPayableAmount)}</p>
-              <span className="trend">{supplierPayablesDue.length} invoices to pay</span>
-            </Link>
-          )}
-        </div>
-
-        <div className="grid grid-cols-1 gap-[22px] lg:grid-cols-2">
-          <section className="panel">
-            <div className="panel-head">
-              <div className="min-w-0">
-                <h2 className="panel-title truncate">Pending orders today</h2>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  Approvals, procuring, and ready-to-move orders
-                </p>
-              </div>
-              <Button
-                asChild
-                variant="outline"
-                size="sm"
-                className="h-8 gap-1.5 text-xs font-semibold shrink-0"
-              >
-                <Link to="/orders">
-                  All orders
-                  <ArrowRight className="size-3" />
-                </Link>
-              </Button>
-            </div>
-            {pendingOrdersToday.length === 0 ? (
-              <p className="px-4 sm:px-[23px] py-8 text-sm text-muted-foreground">
-                No pending orders right now.
-              </p>
-            ) : (
-              <div className="divide-y divide-border">
-                {pendingOrdersToday.slice(0, 8).map((o) => (
-                  <div
-                    key={o.id}
-                    className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-[23px] py-3"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-foreground truncate">
-                        {o.customer_name}
-                      </p>
-                      <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
-                        #{o.id}
-                        {o.items_summary ? ` · ${o.items_summary}` : ""}
-                      </p>
-                    </div>
-                    <span
-                      className={`status shrink-0 ${
-                        o.status === "Pending approval" || o.status === "Procuring"
-                          ? "warning"
-                          : "brand"
-                      }`}
-                    >
-                      {o.status}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-
-          <section className="panel">
-            <div className="panel-head">
-              <div className="min-w-0">
-                <h2 className="panel-title truncate">Inventory due today</h2>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  Purchase orders expected to arrive
-                </p>
-              </div>
-              <Button
-                asChild
-                variant="outline"
-                size="sm"
-                className="h-8 gap-1.5 text-xs font-semibold shrink-0"
-              >
-                <Link to="/purchases">
-                  Purchases
-                  <ArrowRight className="size-3" />
-                </Link>
-              </Button>
-            </div>
-            {inboundExpectedToday.length === 0 ? (
-              <p className="px-4 sm:px-[23px] py-8 text-sm text-muted-foreground">
-                Nothing scheduled to receive today.
-              </p>
-            ) : (
-              <div className="divide-y divide-border">
-                {inboundExpectedToday.slice(0, 8).map((po) => (
-                  <div
-                    key={po.id}
-                    className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-[23px] py-3"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-foreground truncate">
-                        {po.product_name}
-                      </p>
-                      <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
-                        {po.supplier_name} · {po.quantity} {po.unit}
-                        {po.eta ? ` · ETA ${po.eta.slice(0, 10)}` : ""}
-                      </p>
-                    </div>
-                    <span
-                      className={`status shrink-0 ${
-                        po.status === "In transit" ? "brand" : "warning"
-                      }`}
-                    >
-                      {po.status}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-
-          <section className="panel">
-            <div className="panel-head">
-              <div className="min-w-0">
-                <h2 className="panel-title truncate">Pending customer payments</h2>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  Invoices with balance still due
-                </p>
-              </div>
-              <Button
-                asChild
-                variant="outline"
-                size="sm"
-                className="h-8 gap-1.5 text-xs font-semibold shrink-0"
-              >
-                <Link to="/accounts">
-                  Invoices
-                  <ArrowRight className="size-3" />
-                </Link>
-              </Button>
-            </div>
-            {pendingPaymentInvoices.length === 0 ? (
-              <p className="px-4 sm:px-[23px] py-8 text-sm text-muted-foreground">
-                No customer payments pending.
-              </p>
-            ) : (
-              <div className="divide-y divide-border">
-                {pendingPaymentInvoices.slice(0, 8).map((inv) => (
-                  <div
-                    key={inv.id}
-                    className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-[23px] py-3"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-foreground truncate">
-                        {inv.customer_name}
-                      </p>
-                      <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
-                        #{inv.id}
-                        {inv.due_date ? ` · Due ${String(inv.due_date).slice(0, 10)}` : ""}
-                      </p>
-                    </div>
-                    <div className="text-right shrink-0">
-                      {canSeeAmounts ? (
-                        <p className="text-sm font-bold text-foreground">
-                          {money(Number(inv.remaining_amount) || 0)}
-                        </p>
-                      ) : null}
-                      <span className="status warning">{inv.status}</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-
-          <section className="panel">
-            <div className="panel-head">
-              <div className="min-w-0">
-                <h2 className="panel-title truncate">Supplier payments due</h2>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  Received stock with payable balance left
-                </p>
-              </div>
-              <Button
-                asChild
-                variant="outline"
-                size="sm"
-                className="h-8 gap-1.5 text-xs font-semibold shrink-0"
-              >
-                <Link to="/purchases">
-                  Pay suppliers
-                  <ArrowRight className="size-3" />
-                </Link>
-              </Button>
-            </div>
-            {supplierPayablesDue.length === 0 ? (
-              <p className="px-4 sm:px-[23px] py-8 text-sm text-muted-foreground">
-                No supplier payments waiting.
-              </p>
-            ) : (
-              <div className="divide-y divide-border">
-                {supplierPayablesDue.slice(0, 8).map((po) => (
-                  <div
-                    key={po.id}
-                    className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-[23px] py-3"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-foreground truncate">
-                        {po.supplier_name}
-                      </p>
-                      <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
-                        PO #{po.id} · {po.product_name}
-                      </p>
-                    </div>
-                    <div className="text-right shrink-0">
-                      {canSeeAmounts ? (
-                        <p className="text-sm font-bold text-foreground">
-                          {money(poPaymentRemaining(po))}
-                        </p>
-                      ) : null}
-                      <span className="status warning">Payable</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-        </div>
-
-        {readyDispatchOrders.length > 0 && (
-          <section className="panel mt-[22px]">
-            <div className="panel-head">
-              <div className="min-w-0">
-                <h2 className="panel-title truncate">Ready to dispatch</h2>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  Assign vehicle / move to logistics
-                </p>
-              </div>
-              <Button
-                asChild
-                variant="outline"
-                size="sm"
-                className="h-8 gap-1.5 text-xs font-semibold shrink-0"
-              >
-                <Link to="/logistics">
-                  Logistics
-                  <ArrowRight className="size-3" />
-                </Link>
-              </Button>
-            </div>
-            <div className="divide-y divide-border">
-              {readyDispatchOrders.slice(0, 8).map((o) => (
-                <div
-                  key={o.id}
-                  className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-[23px] py-3"
-                >
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-foreground truncate">
-                      {o.customer_name}
-                    </p>
-                    <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
-                      #{o.id}
-                      {o.items_summary ? ` · ${o.items_summary}` : ""}
-                    </p>
-                  </div>
-                  <span className="status brand shrink-0">Ready to dispatch</span>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
-
-        <section className="panel mt-[22px]">
-          <div className="panel-head">
-            <div className="min-w-0">
-              <h2 className="panel-title truncate">Going out of stock</h2>
-              <p className="mt-0.5 text-xs text-muted-foreground">
-                Available at or below reorder level
-              </p>
-            </div>
-            <Button
-              asChild
-              variant="outline"
-              size="sm"
-              className="h-8 gap-1.5 text-xs font-semibold shrink-0"
-            >
-              <Link to="/inventory">
-                Restock
-                <ArrowRight className="size-3" />
-              </Link>
-            </Button>
-          </div>
-          {lowStockProducts.length === 0 ? (
-            <p className="px-4 sm:px-[23px] py-8 text-sm text-muted-foreground">
-              All tracked SKUs are above reorder level.
-            </p>
-          ) : (
-            <div className="divide-y divide-border">
-              {lowStockProducts.slice(0, 10).map(({ product, available }) => (
-                <div
-                  key={product.id}
-                  className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-[23px] py-3"
-                >
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-foreground truncate">
-                      {product.name}
-                    </p>
-                    <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
-                      {product.code ? `${product.code} · ` : ""}
-                      Reorder at {product.reorder_level} {product.unit}
-                    </p>
-                  </div>
-                  <span className="status warning shrink-0">
-                    {available <= 0 ? "Out of stock" : `${available} left`}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <footer className="mt-6 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-          <span className="flex items-center gap-2">
-            <span className="size-1.5 rounded-full bg-success" />
-            Orders · Inbound · Stock · Payments · Payables
-          </span>
-          <span className="font-medium">Supervisor dashboard</span>
-        </footer>
-      </main>
+      <SupervisorDesk
+        deskRole={deskRole}
+        firstName={firstName}
+        canSeeAmounts={hasPermission("finance.view_amounts")}
+        totalProducts={dbProducts.length}
+        lowStockProducts={lowStockProducts}
+        pendingDispatchCount={pendingDispatchCount}
+        inboundExpectedToday={inboundExpectedToday}
+        pendingPaymentInvoices={pendingPaymentInvoices}
+        outstandingAmount={outstandingAmount}
+        supplierPayablesDue={supplierPayablesDue}
+        supplierPayableAmount={supplierPayableAmount}
+        approvalsWaitingCount={approvalsWaitingCount}
+        approvePendingCount={approvalsWaitingCount}
+        activeOrdersCount={activeOrdersCount}
+        ordersTodayCount={todaysOrders.length}
+        outForDeliveryCount={outForDeliveryCount}
+        leadsCount={dbLeads.length}
+        leadsActiveCount={leadsActiveCount}
+      />
     );
   }
 
@@ -1046,54 +388,58 @@ function Overview() {
       : []),
   ];
   return (
-    <main className="content">
-      <div className="heading-row flex items-end justify-between gap-5 min-w-0">
-        <div className="min-w-0 flex-1">
-          <p className="eyebrow mb-2">Your business, in focus</p>
-          <h1 className="page-heading">
+    <main className="content page-chrome">
+      <PageHeader
+        eyebrow="Your business, in focus"
+        title={
+          <>
             Good morning, {currentUser ? currentUser.name.split(" ")[0] : "Team"}{" "}
-            <span className="font-normal text-primary">↗</span>
-          </h1>
-          <p className="mt-2 text-xs text-muted-foreground">
+            <span aria-hidden="true">👋</span>
+          </>
+        }
+        subtitle={
+          <>
             {selected ? selected.name : "Four companies. One connected view."}{" "}
             <span className="mobile-hide">
               {currentUser
                 ? `Signed in as ${currentUser.roleName}.`
                 : "Here’s where things stand today."}
             </span>
-          </p>
-        </div>
-        <div className="heading-actions flex items-center gap-2 sm:gap-3 shrink-0">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="sm" className="h-9 text-xs max-w-full">
-                <CalendarDays className="shrink-0" />
-                <span className="desktop-only truncate">
-                  {period === "This year" ? "01 Jan – 31 Dec, 2026" : "01 Oct – 31 Oct, 2026"}
-                </span>
-                <span className="hidden max-sm:inline">{period}</span>
-                <ChevronDown className="size-3 shrink-0" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={() => setPeriod("This year")}>This year</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => setPeriod("This month")}>
-                This month
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <Button
-            variant="outline"
-            size="icon"
-            className="size-9"
-            title="Customize overview"
-            aria-label="Customize overview"
-            onClick={() => setCustomize(true)}
-          >
-            <SlidersHorizontal />
-          </Button>
-        </div>
-      </div>
+          </>
+        }
+        actions={
+          <>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" size="sm" className="h-9 text-xs max-w-full rounded-[10px]">
+                  <CalendarDays className="shrink-0" />
+                  <span className="desktop-only truncate">
+                    {period === "This year" ? "01 Jan – 31 Dec, 2026" : "01 Oct – 31 Oct, 2026"}
+                  </span>
+                  <span className="hidden max-sm:inline">{period}</span>
+                  <ChevronDown className="size-3 shrink-0" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={() => setPeriod("This year")}>This year</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => setPeriod("This month")}>
+                  This month
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <Button
+              variant="outline"
+              size="icon"
+              className="size-9 rounded-[10px]"
+              title="Customize overview"
+              aria-label="Customize overview"
+              onClick={() => setCustomize(true)}
+            >
+              <SlidersHorizontal />
+            </Button>
+          </>
+        }
+      />
       <div className="section-tabs">
         <Link to="/" className="selected">
           Executive overview

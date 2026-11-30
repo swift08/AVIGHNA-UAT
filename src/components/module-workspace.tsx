@@ -54,6 +54,7 @@ import {
 import { Navigate, useNavigate, useRouterState } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { PageHeader } from "@/components/page-header";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import { SalesCustomerReceivables } from "@/components/sales-customer-receivables";
 import {
@@ -3679,14 +3680,17 @@ export function ModuleWorkspace({
       return <Navigate to="/" />;
     }
     return (
-      <main className="content">
-        <p className="eyebrow mb-2">
-          {company === "all"
-            ? "Organization workspace"
-            : companies.find((c) => c.id === company)?.short}
-        </p>
-        <h1 className="page-heading">{titles[module] || module}</h1>
-        <div className="mt-8 max-w-md mx-auto text-center p-8 rounded-2xl border border-border bg-card shadow-sm space-y-4">
+      <main className="content page-chrome">
+        <PageHeader
+          eyebrow={
+            company === "all"
+              ? "Organization workspace"
+              : companies.find((c) => c.id === company)?.short
+          }
+          title={titles[module] || module}
+          subtitle="This login does not include this feature."
+        />
+        <div className="max-w-md mx-auto text-center p-8 rounded-xl border border-border bg-card space-y-4">
           <div className="size-12 rounded-full bg-warning/15 text-warning flex items-center justify-center mx-auto">
             <Lock className="size-6" />
           </div>
@@ -3709,22 +3713,12 @@ export function ModuleWorkspace({
 
   return (
     <main
-      className={`content${
+      className={`content page-chrome${
         (module === "customers" && customerId) || (module === "suppliers" && supplierId)
           ? " customer-dossier-content"
           : ""
       }`}
     >
-      {!(
-        currentUser?.role === "sales" ||
-        currentUser?.role === "logistics"
-      ) && (
-        <p className="eyebrow mb-2">
-          {company === "all"
-            ? "Organization workspace"
-            : companies.find((c) => c.id === company)?.short}
-        </p>
-      )}
       {module === "customers" && customerId ? (
         <div className="customer-dossier-topbar mb-1">
           <Button
@@ -3741,24 +3735,33 @@ export function ModuleWorkspace({
       ) : null}
       {!(module === "inventory" && (isSuperAdmin || isSupervisor)) &&
         !(module === "field-visits" && tab === "Log a visit") && (
-        <>
-          <div className="flex items-center justify-between gap-3">
-            <h1 className="page-heading">{titles[module]}</h1>
-            {module === "leads" && (
+        <PageHeader
+          eyebrow={
+            currentUser?.role === "sales" || currentUser?.role === "logistics"
+              ? undefined
+              : company === "all"
+                ? "Organization workspace"
+                : companies.find((c) => c.id === company)?.short
+          }
+          title={titles[module]}
+          subtitle={
+            currentUser?.role !== "sales" && currentUser?.role !== "logistics"
+              ? subtitle[module]
+              : undefined
+          }
+          actions={
+            module === "leads" ? (
               <Button
                 size="sm"
                 onClick={() => setLeadModal(true)}
-                className="h-9 gap-2 px-4 text-xs font-bold shrink-0 shadow-xs cursor-pointer"
+                className="h-9 gap-2 px-4 text-xs font-bold shrink-0 cursor-pointer"
               >
                 <Plus className="size-3.5" />
                 Add Lead
               </Button>
-            )}
-          </div>
-          {currentUser?.role !== "sales" && currentUser?.role !== "logistics" && (
-            <p className="mt-2 text-xs text-muted-foreground">{subtitle[module]}</p>
-          )}
-        </>
+            ) : undefined
+          }
+        />
       )}
 
       {module !== "credit" &&
@@ -3767,7 +3770,7 @@ export function ModuleWorkspace({
       module !== "field-visits" &&
       module !== "leads" &&
       !(module === "inventory" && (isSuperAdmin || isSupervisor)) ? (
-        <div className="flex items-center justify-between gap-4 flex-wrap my-6 pb-3 border-b border-border/60">
+        <div className="flex items-center justify-between gap-4 flex-wrap mt-1 mb-2 pb-3 border-b border-border/60">
           <div className="flex items-center gap-3 flex-wrap">
             {(module === "administration"
               ? isSuperAdmin
@@ -7334,8 +7337,8 @@ export function ModuleWorkspace({
         <>
           {/* SEARCH, FILTER & ACTION CONTROLS */}
           <div className="leads-toolbar mb-4 flex flex-wrap items-center gap-2.5 p-3 rounded-2xl border border-border bg-card shadow-2xs">
-            <div className="relative flex-1 min-w-[160px]">
-              <Search className="absolute left-3 top-2.5 size-4 text-muted-foreground pointer-events-none" />
+            <div className="leads-toolbar-search relative flex-1 min-w-[160px]">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground pointer-events-none" />
               <input
                 type="text"
                 placeholder="Search leads…"
@@ -7347,14 +7350,14 @@ export function ModuleWorkspace({
                 <button
                   type="button"
                   onClick={() => setLeadSearchQuery("")}
-                  className="absolute right-2.5 top-2.5 text-muted-foreground hover:text-foreground"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
                 >
                   <X className="size-3.5" />
                 </button>
               )}
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="leads-toolbar-filters flex items-center gap-2 shrink-0">
               <select
                 aria-label="Filter by priority"
                 value={leadPriorityFilter}

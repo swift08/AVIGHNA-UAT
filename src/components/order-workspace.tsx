@@ -1328,10 +1328,125 @@ export function OrderTable({
     setCreateDriverPhone("");
   };
 
+  const renderStatus = (o: Order | DBOrder) => {
+    const manufacturer =
+      ("transport_mode" in o && o.transport_mode === "Manufacturer Vehicle") ||
+      ("assigned_vehicle" in o && o.assigned_vehicle === "Manufacturer Arranged");
+    const fleet =
+      "assigned_vehicle" in o &&
+      o.assigned_vehicle &&
+      o.assigned_vehicle !== "Manufacturer Arranged";
+    const needsVehicle =
+      !manufacturer &&
+      !fleet &&
+      (currentUser?.role === "supervisor" ||
+        Boolean(currentUser?.roleName?.toLowerCase().includes("supervisor")) ||
+        currentUser?.role === "sales");
+    const needsSaApproval = Boolean(
+      "notes" in o &&
+        typeof o.notes === "string" &&
+        (o.notes.includes("PRICE OVERRIDE") ||
+          o.notes.includes("Super Admin Approval Required")) &&
+        o.status === "Pending approval",
+    );
+
+    return (
+      <div className="flex flex-col gap-1 items-start min-w-0">
+        <span
+          className={`status ${
+            o.status === "Delivered"
+              ? "success"
+              : o.status === "Pending approval" || o.status === "Procuring"
+                ? "warning"
+                : "brand"
+          }`}
+        >
+          {o.status}
+        </span>
+        {needsSaApproval ? (
+          <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-400">
+            Super Admin Approval
+          </span>
+        ) : null}
+        {needsVehicle ? (
+          <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-400">
+            Needs vehicle
+          </span>
+        ) : null}
+      </div>
+    );
+  };
+
+  const renderRowActions = (o: Order | DBOrder) => {
+    const manufacturer =
+      ("transport_mode" in o && o.transport_mode === "Manufacturer Vehicle") ||
+      ("assigned_vehicle" in o && o.assigned_vehicle === "Manufacturer Arranged");
+    const fleet =
+      "assigned_vehicle" in o &&
+      o.assigned_vehicle &&
+      o.assigned_vehicle !== "Manufacturer Arranged";
+    const canAssign =
+      (currentUser?.role === "supervisor" ||
+        Boolean(currentUser?.roleName?.toLowerCase().includes("supervisor"))) &&
+      !manufacturer &&
+      !fleet;
+
+    return (
+      <div className="flex items-center gap-2 justify-end shrink-0">
+        {canAssign ? (
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 gap-1 px-2 text-[10px] font-semibold"
+            onClick={(e) => {
+              e.stopPropagation();
+              setSelected(o);
+            }}
+            title="Assign vehicle — sales did not assign"
+          >
+            <Truck className="size-3" />
+            Assign vehicle
+          </Button>
+        ) : null}
+        {currentUser?.role === "super_admin" ? (
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-6 text-muted-foreground hover:text-destructive hover:bg-destructive/10 cursor-pointer"
+            title="Delete Order (Super Admin)"
+            onClick={async (e) => {
+              e.stopPropagation();
+              if (
+                confirm(
+                  `Super Admin: Permanently delete Order #${o.id}? This action cannot be undone.`,
+                )
+              ) {
+                await deleteOrder(o.id, currentUser?.name);
+                if (onRefresh) onRefresh();
+              }
+            }}
+          >
+            <Trash2 className="size-3.5" />
+          </Button>
+        ) : null}
+        <Button
+          variant="ghost"
+          size="icon"
+          className="size-6 text-muted-foreground"
+          onClick={() => setSelected(o)}
+          aria-label={`Open order ${o.id}`}
+          title="Open order"
+        >
+          <ChevronRight />
+        </Button>
+      </div>
+    );
+  };
+
   return (
     <>
       {!compact && (
-        <div className="panel-head border-b border-border">
+        <div className="panel-head orders-directory-head border-b border-border">
           <div>
             <h2 className="panel-title">Orders Directory</h2>
             <p className="mt-0.5 text-xs text-muted-foreground">
@@ -1351,7 +1466,60 @@ export function OrderTable({
         </div>
       )}
 
-      <div className="table-scroll">
+      <div className="orders-directory-cards">
+        {rows.length === 0 ? (
+          <p className="px-3 py-10 text-center text-xs text-muted-foreground">
+            No orders match this view.
+          </p>
+        ) : (
+          rows.map((o) => {
+            const comp = "company" in o ? o.company : o.company_id;
+            const amt = "amount" in o ? o.amount : o.total_amount;
+            const cust = "customer" in o ? o.customer : o.customer_name;
+            const dateStr = "date" in o ? o.date : o.created_at?.split("T")[0];
+            const companyShort = companies.find((c) => c.id === comp)?.short || "—";
+
+            return (
+              <article
+                key={o.id}
+                className="orders-directory-card"
+                onClick={() => setSelected(o)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setSelected(o);
+                  }
+                }}
+                role="button"
+                tabIndex={0}
+              >
+                <div className="orders-directory-card-top">
+                  <div className="min-w-0">
+                    <p className="orders-directory-card-title">{cust}</p>
+                    <p className="orders-directory-card-meta">
+                      #{o.id}
+                      {dateStr ? ` · ${dateStr}` : ""}
+                      {` · ${companyShort}`}
+                    </p>
+                  </div>
+                  {renderStatus(o)}
+                </div>
+                <div className="orders-directory-card-actions">
+                  <strong className="text-sm tabular-nums">{money(Number(amt) || 0)}</strong>
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => e.stopPropagation()}
+                  >
+                    {renderRowActions(o)}
+                  </div>
+                </div>
+              </article>
+            );
+          })
+        )}
+      </div>
+
+      <div className="table-scroll orders-directory-table">
         <table className="data-table">
           <thead>
             <tr>
@@ -1372,13 +1540,11 @@ export function OrderTable({
               return (
                 <tr key={o.id}>
                   <td>
-                    <div className="flex items-center gap-10">
-                      <div>
-                        <p className="font-semibold text-foreground">{cust}</p>
-                        <p className="mt-1 text-xs text-muted-foreground">
-                          #{o.id} · {dateStr}
-                        </p>
-                      </div>
+                    <div>
+                      <p className="font-semibold text-foreground">{cust}</p>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        #{o.id} · {dateStr}
+                      </p>
                     </div>
                   </td>
                   <td>
@@ -1387,121 +1553,8 @@ export function OrderTable({
                     </span>
                   </td>
                   <td className="font-semibold">{money(amt)}</td>
-                  <td>
-                    <div className="flex flex-col gap-1 items-start">
-                      <span
-                        className={`status ${
-                          o.status === "Delivered"
-                            ? "success"
-                            : o.status === "Pending approval"
-                              ? "warning"
-                              : o.status === "Procuring"
-                                ? "warning"
-                                : "brand"
-                        }`}
-                      >
-                        {o.status}
-                      </span>
-                      {Boolean(
-                        "notes" in o &&
-                        typeof o.notes === "string" &&
-                        (o.notes.includes("PRICE OVERRIDE") ||
-                          o.notes.includes("Super Admin Approval Required")) &&
-                        o.status === "Pending approval",
-                      ) && (
-                        <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-400">
-                          Super Admin Approval
-                        </span>
-                      )}
-                      {(() => {
-                        const manufacturer =
-                          ("transport_mode" in o && o.transport_mode === "Manufacturer Vehicle") ||
-                          ("assigned_vehicle" in o &&
-                            o.assigned_vehicle === "Manufacturer Arranged");
-                        const fleet =
-                          "assigned_vehicle" in o &&
-                          o.assigned_vehicle &&
-                          o.assigned_vehicle !== "Manufacturer Arranged";
-                        if (manufacturer || fleet) return null;
-                        if (
-                          currentUser?.role !== "supervisor" &&
-                          !currentUser?.roleName?.toLowerCase().includes("supervisor") &&
-                          currentUser?.role !== "sales"
-                        ) {
-                          return null;
-                        }
-                        return (
-                          <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-400">
-                            Needs vehicle
-                          </span>
-                        );
-                      })()}
-                    </div>
-                  </td>
-                  <td>
-                    <div className="flex items-center gap-3 justify-end">
-                      {(currentUser?.role === "supervisor" ||
-                        currentUser?.roleName?.toLowerCase().includes("supervisor")) &&
-                        (() => {
-                          const manufacturer =
-                            ("transport_mode" in o &&
-                              o.transport_mode === "Manufacturer Vehicle") ||
-                            ("assigned_vehicle" in o &&
-                              o.assigned_vehicle === "Manufacturer Arranged");
-                          const fleet =
-                            "assigned_vehicle" in o &&
-                            o.assigned_vehicle &&
-                            o.assigned_vehicle !== "Manufacturer Arranged";
-                          if (manufacturer || fleet) return null;
-                          return (
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              className="h-7 gap-1 px-2 text-[10px] font-semibold"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setSelected(o);
-                              }}
-                              title="Assign vehicle — sales did not assign"
-                            >
-                              <Truck className="size-3" />
-                              Assign vehicle
-                            </Button>
-                          );
-                        })()}
-                      {currentUser?.role === "super_admin" && (
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="size-6 text-muted-foreground hover:text-destructive hover:bg-destructive/10 cursor-pointer"
-                          title="Delete Order (Super Admin)"
-                          onClick={async (e) => {
-                            e.stopPropagation();
-                            if (
-                              confirm(
-                                `Super Admin: Permanently delete Order #${o.id}? This action cannot be undone.`,
-                              )
-                            ) {
-                              await deleteOrder(o.id, currentUser?.name);
-                              if (onRefresh) onRefresh();
-                            }
-                          }}
-                        >
-                          <Trash2 className="size-3.5" />
-                        </Button>
-                      )}
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="size-6 text-muted-foreground"
-                        onClick={() => setSelected(o)}
-                        aria-label={`Open order ${o.id}`}
-                        title="Open order"
-                      >
-                        <ChevronRight />
-                      </Button>
-                    </div>
-                  </td>
+                  <td>{renderStatus(o)}</td>
+                  <td>{renderRowActions(o)}</td>
                 </tr>
               );
             })}
