@@ -39,11 +39,14 @@ export type CustomerPoExtracted = {
   rate: string;
   customerId: string;
   customerName: string;
+  unit?: string;
+  lineAmount?: string;
 };
 
 export type CustomerPoReadResult = CustomerPoExtracted & {
   missing: string[];
   warning: string | null;
+  catalogNote: string | null;
 };
 
 function fileToBase64(file: File) {
@@ -79,6 +82,30 @@ function matchProduct(products: DBProduct[], name: string | null | undefined): D
   );
 }
 
+const CUSTOMER_STOP = new Set([
+  "private",
+  "limited",
+  "ltd",
+  "pvt",
+  "llp",
+  "inc",
+  "company",
+  "co",
+  "the",
+  "and",
+  "of",
+  "india",
+  "food",
+  "foods",
+  "products",
+]);
+
+function significantTokens(value: string) {
+  return normalizeKey(value)
+    .split(" ")
+    .filter((t) => t.length > 2 && !CUSTOMER_STOP.has(t));
+}
+
 function matchCustomer(
   customers: DBCustomer[],
   name: string | null | undefined,
@@ -87,12 +114,27 @@ function matchCustomer(
   if (!target) return null;
   const exact = customers.find((c) => normalizeKey(c.name) === target);
   if (exact) return exact;
-  return (
-    customers.find((c) => {
-      const key = normalizeKey(c.name);
-      return key.includes(target) || target.includes(key);
-    }) || null
-  );
+  const includes = customers.find((c) => {
+    const key = normalizeKey(c.name);
+    return key.includes(target) || target.includes(key);
+  });
+  if (includes) return includes;
+
+  const tokens = significantTokens(target);
+  if (tokens.length === 0) return null;
+  let best: DBCustomer | null = null;
+  let bestScore = 0;
+  for (const c of customers) {
+    const keyTokens = significantTokens(c.name);
+    if (keyTokens.length === 0) continue;
+    const overlap = tokens.filter((t) => keyTokens.some((k) => k.includes(t) || t.includes(k)));
+    const score = overlap.length / Math.max(tokens.length, keyTokens.length);
+    if (overlap.length >= Math.min(2, tokens.length) && score > bestScore) {
+      bestScore = score;
+      best = c;
+    }
+  }
+  return bestScore >= 0.4 ? best : null;
 }
 
 /** Read a Customer PO PDF/image and return fields for the order form (no review UI). */
@@ -122,8 +164,11 @@ export async function readCustomerPoFromFile(opts: {
     rate: "",
     customerId: preferredCustomerId || "",
     customerName: "",
+    unit: "",
+    lineAmount: "",
     missing: ["PO number", "date", "product", "quantity", "rate"],
     warning: null,
+    catalogNote: null,
   };
 
   if (!actorRole) {
@@ -247,7 +292,6 @@ export async function readCustomerPoFromFile(opts: {
     if (!fields.productName.value && !product) missing.push("product");
     if (!fields.quantity.value) missing.push("quantity");
     if (!fields.rate.value) missing.push("rate");
-    if (fields.customerName.value && !customer) missing.push("customer match");
 
     let warning: string | null = null;
     if (!sourceText.trim()) {
@@ -256,7 +300,19 @@ export async function readCustomerPoFromFile(opts: {
         (res && !res.ok ? res.error : null) ||
         "Could not auto-read this PO. Enter details manually.";
     } else if (missing.length > 0) {
-      warning = `Could not auto-fill: ${missing.join(", ")}. Edit those fields on the form.`;
+      warning = `Missing from PO text: ${missing.join(", ")}.`;
+    }
+
+    const catalogNotes: string[] = [];
+    if (fields.customerName.value && !customer) {
+      catalogNotes.push(
+        `Buyer "${fields.customerName.value}" is not in your customer list yet — pick or add them after OK.`,
+      );
+    }
+    if (fields.productName.value && !product) {
+      catalogNotes.push(
+        `Product "${fields.productName.value}" is not in catalog — pick the matching stock item after OK.`,
+      );
     }
 
     const qty = parseQuantityNumber(fields.quantity.value);
@@ -266,13 +322,16 @@ export async function readCustomerPoFromFile(opts: {
       poNumber: (fields.poNumber.value || "").trim(),
       poDate: normalizeDateValue(fields.poDate.value) || (fields.poDate.value || "").trim(),
       productId: product?.id || "",
-      productName: product?.name || (fields.productName.value || "").trim(),
+      productName: (fields.productName.value || product?.name || "").trim(),
       quantity: qty > 0 ? String(qty) : "",
       rate: rateNum > 0 ? String(rateNum) : "",
       customerId: customer?.id || preferredCustomerId || "",
-      customerName: customer?.name || (fields.customerName.value || "").trim(),
+      customerName: (fields.customerName.value || customer?.name || "").trim(),
+      unit: (fields.unit.value || "").trim(),
+      lineAmount: (fields.lineAmount.value || "").trim(),
       missing,
       warning,
+      catalogNote: catalogNotes.length > 0 ? catalogNotes.join(" ") : null,
     };
   } catch (err) {
     return {

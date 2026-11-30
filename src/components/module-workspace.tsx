@@ -13897,36 +13897,49 @@ export function ModuleWorkspace({
                     {poExtractDraft.warning}
                   </p>
                 ) : null}
-                <dl className="grid grid-cols-1 gap-2 text-xs">
+                <dl className="grid grid-cols-1 gap-2.5 text-xs">
                   <div className="flex justify-between gap-3">
-                    <dt className="text-muted-foreground">Customer</dt>
-                    <dd className="text-right font-medium">
+                    <dt className="shrink-0 text-muted-foreground">Customer / buyer</dt>
+                    <dd className="text-right font-medium break-words">
                       {poExtractDraft.customerName || "—"}
                     </dd>
                   </div>
                   <div className="flex justify-between gap-3">
-                    <dt className="text-muted-foreground">PO number</dt>
+                    <dt className="shrink-0 text-muted-foreground">PO number</dt>
                     <dd className="text-right font-medium">{poExtractDraft.poNumber || "—"}</dd>
                   </div>
                   <div className="flex justify-between gap-3">
-                    <dt className="text-muted-foreground">PO date</dt>
+                    <dt className="shrink-0 text-muted-foreground">PO date</dt>
                     <dd className="text-right font-medium">{poExtractDraft.poDate || "—"}</dd>
                   </div>
                   <div className="flex justify-between gap-3">
-                    <dt className="text-muted-foreground">Product</dt>
-                    <dd className="text-right font-medium">
+                    <dt className="shrink-0 text-muted-foreground">Product (from PDF)</dt>
+                    <dd className="text-right font-medium break-words">
                       {poExtractDraft.productName || "—"}
                     </dd>
                   </div>
                   <div className="flex justify-between gap-3">
-                    <dt className="text-muted-foreground">Quantity</dt>
-                    <dd className="text-right font-medium">{poExtractDraft.quantity || "—"}</dd>
+                    <dt className="shrink-0 text-muted-foreground">Quantity</dt>
+                    <dd className="text-right font-medium">
+                      {poExtractDraft.quantity
+                        ? `${poExtractDraft.quantity}${poExtractDraft.unit ? ` ${poExtractDraft.unit}` : ""}`
+                        : "—"}
+                    </dd>
                   </div>
                   <div className="flex justify-between gap-3">
-                    <dt className="text-muted-foreground">Rate (₹)</dt>
+                    <dt className="shrink-0 text-muted-foreground">Rate (₹)</dt>
                     <dd className="text-right font-medium">{poExtractDraft.rate || "—"}</dd>
                   </div>
+                  {poExtractDraft.lineAmount ? (
+                    <div className="flex justify-between gap-3">
+                      <dt className="shrink-0 text-muted-foreground">Line / total value</dt>
+                      <dd className="text-right font-medium">₹{poExtractDraft.lineAmount}</dd>
+                    </div>
+                  ) : null}
                 </dl>
+                {poExtractDraft.catalogNote ? (
+                  <p className="text-[11px] text-muted-foreground">{poExtractDraft.catalogNote}</p>
+                ) : null}
                 <div className="flex gap-2 pt-1">
                   <Button
                     type="button"

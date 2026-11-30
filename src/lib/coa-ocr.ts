@@ -424,6 +424,8 @@ export function extractCustomerPoFields(text: string): {
   quantity: CoaField;
   rate: CoaField;
   customerName: CoaField;
+  unit: CoaField;
+  lineAmount: CoaField;
 } {
   if (!text.trim()) {
     return {
@@ -433,6 +435,8 @@ export function extractCustomerPoFields(text: string): {
       quantity: emptyField(),
       rate: emptyField(),
       customerName: emptyField(),
+      unit: emptyField(),
+      lineAmount: emptyField(),
     };
   }
   const corpus = softenPoOcrText(text);
@@ -596,6 +600,8 @@ export function extractCustomerPoFields(text: string): {
   let productName = emptyField();
   let quantity = emptyField();
   let rate = emptyField();
+  let unit = emptyField();
+  let lineAmount = emptyField();
 
   // Product hit first
   {
@@ -749,23 +755,34 @@ export function extractCustomerPoFields(text: string): {
 
   // Any line item (not only catalog products): Dairy Classic / Meghraj / etc.
   if (!productName.value || !quantity.value || !rate.value) {
-    // "Dohler Pista 901157 10 L 757.00 7,570.00" — require space before UOM (avoid 200U)
+    // "Dohler Pista 901157 10 L 757.00 7,570.00" — keep full description; space before UOM
     const freeLine = corpus.match(
-      /\n([A-Za-z][A-Za-z0-9 .'\-]{2,50}?)\s+(\d+(?:\.\d+)?)\s+(?:L|LTR|LITRE|KG|KGS|Kg|EA|NOS?|PCS?)\b\s+([0-9]{1,3}(?:,[0-9]{3})*(?:\.\d{1,2})?|[0-9]+(?:\.\d{1,2})?)/i,
+      /\n([A-Za-z][A-Za-z0-9 .'\-]{2,60}?)\s+(\d+(?:\.\d+)?)\s+(L|LTR|LITRE|KG|KGS|Kg|EA|NOS?|PCS?)\b\s+([0-9]{1,3}(?:,[0-9]{3})*(?:\.\d{1,2})?|[0-9]+(?:\.\d{1,2})?)(?:\s+([0-9]{1,3}(?:,[0-9]{3})+(?:\.\d{1,2})?))?/i,
     );
     if (freeLine) {
-      const pname = normalizeCustomerPoProductName(freeLine[1]);
+      const rawName = freeLine[1].replace(/\s+/g, " ").trim();
+      const catalog = normalizeCustomerPoProductName(rawName);
+      const pname =
+        catalog && /malto|dextrose|glucose|sorbitol|maize\s*starch|sunmalt/i.test(catalog)
+          ? catalog
+          : rawName;
       const qn = parseQuantityNumber(freeLine[2]);
-      const rn = parseQuantityNumber(freeLine[3]);
+      const uom = freeLine[3];
+      const rn = parseQuantityNumber(freeLine[4]);
+      const amt = parseQuantityNumber(freeLine[5]);
       const looksLikeCode = /^[A-Z]{2,5}-?\d+$/i.test(pname || "");
       if (!productName.value && pname && !looksLikeCode) {
-        productName = { value: pname, confidence: 0.88 };
+        productName = { value: pname, confidence: 0.9 };
       }
       if (!quantity.value && qn > 0 && qn <= 500000) {
-        quantity = { value: String(qn), confidence: 0.88 };
+        quantity = { value: String(qn), confidence: 0.9 };
       }
+      if (!unit.value && uom) unit = { value: uom.replace(/LTR|LITRE/i, "L"), confidence: 0.9 };
       if (!rate.value && rn > 0 && rn < 500000) {
-        rate = { value: String(rn), confidence: 0.88 };
+        rate = { value: String(rn), confidence: 0.9 };
+      }
+      if (!lineAmount.value && amt > 0) {
+        lineAmount = { value: String(amt), confidence: 0.88 };
       }
     }
   }
@@ -776,7 +793,12 @@ export function extractCustomerPoFields(text: string): {
       /Material\s+Quantity\s+Need\s+by\s+Date\s*\n+([A-Za-z][^\n]{2,60}?)\s+(\d+(?:\.\d+)?)\s+\d{1,2}[./\-]\d{1,2}/i,
     );
     if (deliv) {
-      const pname = normalizeCustomerPoProductName(deliv[1].replace(/\s+\d{4,8}\s*$/, "").trim());
+      const rawName = deliv[1].replace(/\s+/g, " ").trim();
+      const catalog = normalizeCustomerPoProductName(rawName);
+      const pname =
+        catalog && /malto|dextrose|glucose|sorbitol|maize\s*starch|sunmalt/i.test(catalog)
+          ? catalog
+          : rawName;
       const qn = parseQuantityNumber(deliv[2]);
       if (!productName.value && pname) productName = { value: pname, confidence: 0.9 };
       if (!quantity.value && qn > 0 && qn <= 500000) {
@@ -844,8 +866,25 @@ export function extractCustomerPoFields(text: string): {
       confidence: 0.65,
     };
   }
+  if (!lineAmount.value && amountNum > 0) {
+    lineAmount = { value: String(amountNum), confidence: 0.7 };
+  }
+  if (!unit.value && /\b(?:KG|KGS|Kg)\b/.test(corpus) && quantity.value) {
+    unit = { value: "Kg", confidence: 0.6 };
+  }
 
-  return { poNumber, poDate, productName, quantity, rate, customerName };
+  // Total Value line (Dairy Classic)
+  if (!lineAmount.value) {
+    const totalVal = corpus.match(/Total\s*Value\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.\d{1,2})?)/i);
+    if (totalVal?.[1]) {
+      lineAmount = {
+        value: String(parseQuantityNumber(totalVal[1])),
+        confidence: 0.85,
+      };
+    }
+  }
+
+  return { poNumber, poDate, productName, quantity, rate, customerName, unit, lineAmount };
 }
 
 /**
