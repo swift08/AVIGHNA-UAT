@@ -628,7 +628,7 @@ export function extractCustomerPoFields(text: string): {
   // Navkar: MALTO DEXTRINE  17023020  15,000  25-11-2026  KG  62.75
   {
     const navkar = corpus.match(
-      /MALTO\s*DEXTRINE?[^\n]{0,40}?([0-9]{1,3}(?:,[0-9]{3})+)\s+\d{1,2}-\d{1,2}-\d{2,4}\s+KG\s+([0-9]+(?:\.\d{1,2})?)/i,
+      /MALTO\s*DEXTRINE?[\s\S]{0,80}?([0-9]{1,3}(?:,[0-9]{3})+)\s+\d{1,2}-\d{1,2}-\d{2,4}\s+KG\s+([0-9]+(?:\.\d{1,2})?)/i,
     );
     if (navkar) {
       if (!productName.value) {
@@ -636,6 +636,23 @@ export function extractCustomerPoFields(text: string): {
       }
       quantity = { value: String(parseQuantityNumber(navkar[1])), confidence: 0.95 };
       rate = { value: String(Number(navkar[2])), confidence: 0.95 };
+    }
+  }
+  // Same line without requiring delivery date between qty and KG
+  if (!rate.value || !quantity.value) {
+    const navkar2 = corpus.match(
+      /MALTO\s*DEXTRINE?[\s\S]{0,100}?([0-9]{1,3}(?:,[0-9]{3})+)\s+(?:\d{1,2}-\d{1,2}-\d{2,4}\s+)?KG\s+([0-9]+(?:\.\d{1,2})?)/i,
+    );
+    if (navkar2) {
+      if (!productName.value) {
+        productName = { value: "Sunmalt (Maltodextrin)", confidence: 0.93 };
+      }
+      if (!quantity.value) {
+        quantity = { value: String(parseQuantityNumber(navkar2[1])), confidence: 0.93 };
+      }
+      if (!rate.value) {
+        rate = { value: String(Number(navkar2[2])), confidence: 0.93 };
+      }
     }
   }
 

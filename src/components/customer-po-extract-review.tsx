@@ -26,7 +26,7 @@ import {
   isCoaImageFile,
   isPdfFile,
 } from "@/lib/coa-client-ocr";
-import { extractCoaDocument } from "@/lib/coa-service";
+import { extractCoaDocument, extractPdfPlainText } from "@/lib/coa-service";
 import type { RoleType } from "@/lib/auth-service";
 import type { DBCustomer, DBProduct } from "@/lib/erp-service";
 
@@ -218,29 +218,48 @@ export async function readCustomerPoFromFile(opts: {
 
     let sourceText = ocrText;
     let serverExtraction: Awaited<ReturnType<typeof extractCoaDocument>> | null = null;
+
+    // Customer PO PDFs: dedicated fast server text extract (no AI / COA path).
+    if (isPdfFile(file)) {
+      try {
+        const plain = await extractPdfPlainText({
+          data: {
+            actorRole,
+            fileName: file.name,
+            mimeType,
+            base64: encoded,
+          },
+        });
+        if (plain.ok && plain.text.trim().length > sourceText.trim().length) {
+          sourceText = plain.text.trim();
+        } else if (plain.ok && plain.text.trim() && !sourceText.trim()) {
+          sourceText = plain.text.trim();
+        } else if (!plain.ok && !sourceText.trim()) {
+          browserError = plain.error || browserError;
+        }
+      } catch (err) {
+        if (!sourceText.trim()) {
+          browserError =
+            err instanceof Error ? err.message : browserError || "Could not read PDF on server.";
+        }
+      }
+    }
+
     try {
-      // For PDFs, do not send weak browser text — it blocked server pdf-parse on Vercel.
-      const browserLooksStrong =
-        Boolean(ocrText.trim()) &&
-        Boolean(extractCustomerPoFields(ocrText).poNumber.value) &&
-        Boolean(extractCustomerPoFields(ocrText).customerName.value);
-      const res = await extractCoaDocument({
-        data: {
-          actorRole,
-          fileName: file.name,
-          mimeType,
-          base64: encoded,
-          companyId: companyId === "all" ? "asian" : companyId,
-          ...(isPdfFile(file)
-            ? browserLooksStrong
-              ? { ocrText }
-              : {}
-            : ocrText.trim()
-              ? { ocrText }
-              : {}),
-        },
-      });
-      serverExtraction = res;
+      // Images / thin PDF browser text: keep COA document extract as secondary.
+      if (!isPdfFile(file) || sourceText.trim().length < 120) {
+        const res = await extractCoaDocument({
+          data: {
+            actorRole,
+            fileName: file.name,
+            mimeType,
+            base64: encoded,
+            companyId: companyId === "all" ? "asian" : companyId,
+            ...(ocrText.trim() ? { ocrText } : {}),
+          },
+        });
+        serverExtraction = res;
+      }
     } catch (serverErr) {
       if (!sourceText.trim()) {
         return {
@@ -255,8 +274,7 @@ export async function readCustomerPoFromFile(opts: {
 
     const res = serverExtraction;
     const serverText = res?.ok && res.text?.trim() ? res.text.trim() : "";
-    // Always prefer server PDF text when present — it is more reliable on Vercel.
-    if (serverText && (isPdfFile(file) || serverText.length > sourceText.trim().length)) {
+    if (serverText && serverText.length > sourceText.trim().length + 40) {
       sourceText = serverText;
     }
 

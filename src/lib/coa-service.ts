@@ -274,26 +274,76 @@ function isVercelRuntime() {
   return Boolean(process.env["VERCEL"] || process.env["AWS_LAMBDA_FUNCTION_NAME"]);
 }
 
+/** Node pdfjs fallback when pdf-parse fails on serverless. */
+async function extractPdfTextWithPdfjs(bytes: Buffer): Promise<string> {
+  try {
+    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    const doc = await pdfjs.getDocument({
+      data: new Uint8Array(bytes),
+      disableWorker: true,
+      isEvalSupported: false,
+      useSystemFonts: true,
+    } as never).promise;
+    const pages: string[] = [];
+    const maxPages = Math.min(doc.numPages, 3);
+    for (let i = 1; i <= maxPages; i += 1) {
+      const page = await doc.getPage(i);
+      const content = await page.getTextContent();
+      const lines: string[] = [];
+      let current = "";
+      let lastY: number | null = null;
+      for (const raw of content.items as Array<{ str?: string; hasEOL?: boolean; transform?: number[] }>) {
+        const str = raw.str || "";
+        const y = Array.isArray(raw.transform) ? raw.transform[5] : null;
+        if (lastY !== null && y !== null && Math.abs(y - lastY) > 4) {
+          if (current.trim()) lines.push(current.replace(/\s+/g, " ").trim());
+          current = str;
+        } else {
+          current = current ? `${current} ${str}` : str;
+        }
+        if (y !== null) lastY = y;
+        if (raw.hasEOL) {
+          if (current.trim()) lines.push(current.replace(/\s+/g, " ").trim());
+          current = "";
+        }
+      }
+      if (current.trim()) lines.push(current.replace(/\s+/g, " ").trim());
+      if (lines.length) pages.push(lines.join("\n"));
+    }
+    return pages.join("\n\n").trim();
+  } catch (err) {
+    console.warn("COA pdfjs extract failed:", err instanceof Error ? err.message : err);
+    return "";
+  }
+}
+
+async function extractPdfPlainTextBytes(bytes: Buffer): Promise<string> {
+  let text = "";
+  try {
+    const { PDFParse } = await import("pdf-parse");
+    const parser = new PDFParse({ data: bytes });
+    try {
+      const parsed = await parser.getText();
+      text = parsed.text || "";
+    } finally {
+      await parser.destroy?.();
+    }
+  } catch (err) {
+    console.warn("COA pdf-parse failed:", err instanceof Error ? err.message : err);
+  }
+  if (text.trim().length >= 80) return text.trim();
+  const viaPdfjs = await extractPdfTextWithPdfjs(bytes);
+  if (viaPdfjs.trim().length >= 80) return viaPdfjs.trim();
+  return (text || viaPdfjs || "").trim();
+}
+
 /** Default COA OCR: PDF text always; Node Tesseract only on local/dev (not Vercel). */
 async function extractWithLocalOcr(
   bytes: Buffer,
   mimeType: string,
 ): Promise<{ extraction: CoaExtraction; text: string } | null> {
   if (mimeType === "application/pdf") {
-    let text = "";
-    try {
-      const { PDFParse } = await import("pdf-parse");
-      const parser = new PDFParse({ data: bytes });
-      try {
-        const parsed = await parser.getText();
-        text = parsed.text || "";
-      } finally {
-        await parser.destroy?.();
-      }
-    } catch (err) {
-      console.warn("COA pdf-parse failed:", err instanceof Error ? err.message : err);
-      text = bytes.toString("latin1").replace(/[^\x09\x0A\x0D\x20-\x7E]/g, " ");
-    }
+    const text = await extractPdfPlainTextBytes(bytes);
     if (!text.trim()) return null;
     const extraction = finalizeCoaExtraction(heuristicExtractFromText(text), text);
     return extractionHasSignal(extraction) ? { extraction, text } : { extraction: emptyCoaExtraction(), text };
@@ -338,6 +388,48 @@ async function extractWithLocalOcr(
     return null;
   }
 }
+
+/** Fast PDF text-only extract for Customer PO (no AI / COA heuristics). */
+export const extractPdfPlainText = createServerFn({ method: "POST" })
+  .validator(
+    (input: {
+      actorRole: RoleType;
+      fileName: string;
+      mimeType: string;
+      base64: string;
+    }) => input,
+  )
+  .handler(async ({ data }) => {
+    if (!canExtractDocument(data.actorRole)) {
+      return {
+        ok: false as const,
+        error: "Only Super Admin, Supervisor, Accounts, or Sales can read PO PDFs.",
+      };
+    }
+    const mime = data.mimeType === "image/jpg" ? "image/jpeg" : data.mimeType;
+    if (mime !== "application/pdf") {
+      return { ok: false as const, error: "PDF required." };
+    }
+    const bytes = decodeBase64(data.base64);
+    if (bytes.length <= 0 || bytes.length > 20 * 1024 * 1024) {
+      return { ok: false as const, error: "File must be under 20 MB." };
+    }
+    try {
+      const text = await extractPdfPlainTextBytes(bytes);
+      if (!text.trim()) {
+        return {
+          ok: false as const,
+          error: "Could not read text from this PDF (may be a scan).",
+        };
+      }
+      return { ok: true as const, text };
+    } catch (err) {
+      return {
+        ok: false as const,
+        error: err instanceof Error ? err.message : "PDF text extract failed.",
+      };
+    }
+  });
 
 export const extractCoaDocument = createServerFn({ method: "POST" })
   .validator(
@@ -420,8 +512,16 @@ export const extractCoaDocument = createServerFn({ method: "POST" })
         if (extractionHasSignal(extraction) && engine === "empty") engine = "local";
       }
 
-      // Optional cloud boost only when a key exists and local left critical gaps.
-      const needsBoost = !extraction || missingCriticalCount(extraction) > 0;
+      // Optional cloud boost only for thin COA extracts — never for rich Customer PO PDFs
+      // (AI calls were timing out on Vercel and wiping the good pdf-parse text path).
+      const looksLikeCustomerPo =
+        mime === "application/pdf" &&
+        sourceText.length > 400 &&
+        /(?:purchase\s*order|bill\s*to|po\s*no|order\s*no|malto|dextrose|sorbitol)/i.test(
+          sourceText,
+        );
+      const needsBoost =
+        !looksLikeCustomerPo && (!extraction || missingCriticalCount(extraction) > 0);
       if (needsBoost) {
         try {
           const aiExtraction = await extractWithAi(bytes, mime);
