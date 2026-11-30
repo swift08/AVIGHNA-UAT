@@ -41,49 +41,10 @@ export type CustomerPoExtracted = {
   customerName: string;
 };
 
-function statusClass(status: ReturnType<typeof fieldStatus>) {
-  if (status === "ok") return "border-emerald-500/40 bg-emerald-500/5";
-  if (status === "low") return "border-amber-500/40 bg-amber-500/5";
-  if (status === "invalid") return "border-destructive/50 bg-destructive/5";
-  return "border-border bg-muted/20";
-}
-
-function FieldInput({
-  label,
-  field,
-  kind = "text",
-  onChange,
-}: {
-  label: string;
-  field: CoaField;
-  kind?: "text" | "date" | "number";
-  onChange: (next: CoaField) => void;
-}) {
-  const status = fieldStatus(field, kind);
-  return (
-    <label
-      className={`flex min-w-0 flex-col gap-1.5 rounded-md border p-2.5 text-[12px] ${statusClass(status)}`}
-    >
-      <span className="flex min-w-0 items-center justify-between gap-2">
-        <span className="truncate font-medium text-foreground">{label}</span>
-        <span className="shrink-0 rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">
-          {status === "ok" ? "OK" : status === "low" ? "Check" : status === "invalid" ? "Invalid" : "Edit"}
-        </span>
-      </span>
-      <input
-        className="h-9 w-full min-w-0 rounded-md border border-border bg-background px-2.5 text-[13px] outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        value={field.value || ""}
-        onChange={(e) =>
-          onChange({
-            value: e.target.value || null,
-            confidence: Math.max(field.confidence, 0.9),
-          })
-        }
-        placeholder={kind === "date" ? "YYYY-MM-DD" : undefined}
-      />
-    </label>
-  );
-}
+export type CustomerPoReadResult = CustomerPoExtracted & {
+  missing: string[];
+  warning: string | null;
+};
 
 function fileToBase64(file: File) {
   return file.arrayBuffer().then((buffer) => {
@@ -131,6 +92,237 @@ function matchCustomer(
       const key = normalizeKey(c.name);
       return key.includes(target) || target.includes(key);
     }) || null
+  );
+}
+
+/** Read a Customer PO PDF/image and return fields for the order form (no review UI). */
+export async function readCustomerPoFromFile(opts: {
+  file: File;
+  actorRole: RoleType | undefined;
+  companyId?: string;
+  products: DBProduct[];
+  customers: DBCustomer[];
+  preferredCustomerId?: string;
+}): Promise<CustomerPoReadResult> {
+  const {
+    file,
+    actorRole,
+    companyId = "asian",
+    products,
+    customers,
+    preferredCustomerId,
+  } = opts;
+
+  const empty: CustomerPoReadResult = {
+    poNumber: "",
+    poDate: "",
+    productId: "",
+    productName: "",
+    quantity: "",
+    rate: "",
+    customerId: preferredCustomerId || "",
+    customerName: "",
+    missing: ["PO number", "date", "product", "quantity", "rate"],
+    warning: null,
+  };
+
+  if (!actorRole) {
+    return {
+      ...empty,
+      warning: "Sign in to auto-read the PO. You can still enter details manually.",
+    };
+  }
+
+  try {
+    const encoded = await fileToBase64(file);
+    const mimeType = guessCoaMimeType(file);
+    let ocrText = "";
+    let browserError: string | undefined;
+
+    if (isPdfFile(file)) {
+      const pdf = await extractPdfTextInBrowser(file);
+      ocrText = pdf.text || "";
+      browserError = pdf.error;
+    } else if (isCoaImageFile(file)) {
+      const browser = await extractCoaInBrowser(file);
+      ocrText = browser.text || "";
+      browserError = browser.error;
+    }
+
+    let sourceText = ocrText;
+    let serverExtraction: Awaited<ReturnType<typeof extractCoaDocument>> | null = null;
+    try {
+      const res = await extractCoaDocument({
+        data: {
+          actorRole,
+          fileName: file.name,
+          mimeType,
+          base64: encoded,
+          companyId: companyId === "all" ? "asian" : companyId,
+          ...(ocrText.trim() ? { ocrText } : {}),
+        },
+      });
+      serverExtraction = res;
+    } catch (serverErr) {
+      if (!sourceText.trim()) {
+        return {
+          ...empty,
+          warning:
+            serverErr instanceof Error
+              ? serverErr.message
+              : browserError || "Could not auto-read this PO. Enter details manually.",
+        };
+      }
+    }
+
+    const res = serverExtraction;
+    if (res?.ok && res.text?.trim() && res.text.length > sourceText.length) {
+      sourceText = res.text;
+    }
+    if (res?.ok) {
+      const finalized = finalizeCoaExtraction(res.extraction, sourceText);
+      sourceText = [
+        sourceText,
+        finalized.productName.value || "",
+        finalized.dispatchQuantity.value || "",
+        finalized.invoiceNumber.value || "",
+        finalized.invoiceDate.value || "",
+        finalized.invoiceAmount.value || "",
+        finalized.supplierName.value || "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+    }
+
+    const fields = extractCustomerPoFields(sourceText || ocrText || "");
+    if (res?.ok) {
+      if (!fields.productName.value && res.extraction.productName.value) {
+        fields.productName = res.extraction.productName;
+      }
+      if (!fields.quantity.value) {
+        const q =
+          parseQuantityNumber(res.extraction.dispatchQuantity.value) ||
+          parseQuantityNumber(res.extraction.batchQuantity.value);
+        if (q > 0) fields.quantity = { value: String(q), confidence: 0.7 };
+      }
+      if (!fields.customerName.value && res.extraction.supplierName.value) {
+        const supplier = res.extraction.supplierName.value || "";
+        if (!/ambuja|exports\s*ltd|manufacturer/i.test(supplier)) {
+          fields.customerName = res.extraction.supplierName;
+        }
+      }
+      if (!fields.poDate.value && res.extraction.invoiceDate.value) {
+        const iso = normalizeDateValue(res.extraction.invoiceDate.value);
+        fields.poDate = {
+          value: iso || res.extraction.invoiceDate.value,
+          confidence: res.extraction.invoiceDate.confidence,
+        };
+      }
+      if (!fields.poNumber.value && res.extraction.invoiceNumber.value) {
+        fields.poNumber = {
+          value: res.extraction.invoiceNumber.value,
+          confidence: Math.min(res.extraction.invoiceNumber.confidence, 0.55),
+        };
+      }
+      if (!fields.rate.value && res.extraction.invoiceAmount.value) {
+        const amount = parseQuantityNumber(res.extraction.invoiceAmount.value);
+        const qty = parseQuantityNumber(fields.quantity.value);
+        if (amount > 0 && qty > 0) {
+          fields.rate = {
+            value: String(Math.round((amount / qty) * 100) / 100),
+            confidence: 0.55,
+          };
+        }
+      }
+    }
+
+    const product = matchProduct(products, fields.productName.value);
+    const customer =
+      (preferredCustomerId && customers.find((c) => c.id === preferredCustomerId)) ||
+      matchCustomer(customers, fields.customerName.value);
+
+    const missing: string[] = [];
+    if (!fields.poNumber.value) missing.push("PO number");
+    if (!fields.poDate.value) missing.push("date");
+    if (!fields.productName.value && !product) missing.push("product");
+    if (!fields.quantity.value) missing.push("quantity");
+    if (!fields.rate.value) missing.push("rate");
+    if (fields.customerName.value && !customer) missing.push("customer match");
+
+    let warning: string | null = null;
+    if (!sourceText.trim()) {
+      warning =
+        browserError ||
+        (res && !res.ok ? res.error : null) ||
+        "Could not auto-read this PO. Enter details manually.";
+    } else if (missing.length > 0) {
+      warning = `Could not auto-fill: ${missing.join(", ")}. Edit those fields on the form.`;
+    }
+
+    const qty = parseQuantityNumber(fields.quantity.value);
+    const rateNum = parseQuantityNumber(fields.rate.value);
+
+    return {
+      poNumber: (fields.poNumber.value || "").trim(),
+      poDate: normalizeDateValue(fields.poDate.value) || (fields.poDate.value || "").trim(),
+      productId: product?.id || "",
+      productName: product?.name || (fields.productName.value || "").trim(),
+      quantity: qty > 0 ? String(qty) : "",
+      rate: rateNum > 0 ? String(rateNum) : "",
+      customerId: customer?.id || preferredCustomerId || "",
+      customerName: customer?.name || (fields.customerName.value || "").trim(),
+      missing,
+      warning,
+    };
+  } catch (err) {
+    return {
+      ...empty,
+      warning: err instanceof Error ? err.message : "Could not read Customer PO.",
+    };
+  }
+}
+
+function statusClass(status: ReturnType<typeof fieldStatus>) {
+  if (status === "ok") return "border-emerald-500/40 bg-emerald-500/5";
+  if (status === "low") return "border-amber-500/40 bg-amber-500/5";
+  if (status === "invalid") return "border-destructive/50 bg-destructive/5";
+  return "border-border bg-muted/20";
+}
+
+function FieldInput({
+  label,
+  field,
+  kind = "text",
+  onChange,
+}: {
+  label: string;
+  field: CoaField;
+  kind?: "text" | "date" | "number";
+  onChange: (next: CoaField) => void;
+}) {
+  const status = fieldStatus(field, kind);
+  return (
+    <label
+      className={`flex min-w-0 flex-col gap-1.5 rounded-md border p-2.5 text-[12px] ${statusClass(status)}`}
+    >
+      <span className="flex min-w-0 items-center justify-between gap-2">
+        <span className="truncate font-medium text-foreground">{label}</span>
+        <span className="shrink-0 rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">
+          {status === "ok" ? "OK" : status === "low" ? "Check" : status === "invalid" ? "Invalid" : "Edit"}
+        </span>
+      </span>
+      <input
+        className="h-9 w-full min-w-0 rounded-md border border-border bg-background px-2.5 text-[13px] outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        value={field.value || ""}
+        onChange={(e) =>
+          onChange({
+            value: e.target.value || null,
+            confidence: Math.max(field.confidence, 0.9),
+          })
+        }
+        placeholder={kind === "date" ? "YYYY-MM-DD" : undefined}
+      />
+    </label>
   );
 }
 
@@ -457,7 +649,7 @@ export function CustomerPoExtractReviewSheet({
                   onChange={(next) => {
                     setProductName(next);
                     const match = matchProduct(products, next.value);
-                    if (match) setProductId(match.id);
+                    if (match?.id) setProductId(match.id);
                   }}
                 />
                 <label className="flex min-w-0 flex-col gap-1.5 rounded-md border border-border bg-muted/20 p-2.5 text-[12px]">
@@ -488,7 +680,7 @@ export function CustomerPoExtractReviewSheet({
                   onChange={(next) => {
                     setCustomerName(next);
                     const match = matchCustomer(customers, next.value);
-                    if (match) setCustomerId(match.id);
+                    if (match?.id) setCustomerId(match.id);
                   }}
                 />
                 <label className="flex min-w-0 flex-col gap-1.5 rounded-md border border-border bg-muted/20 p-2.5 text-[12px]">

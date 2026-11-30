@@ -105,7 +105,7 @@ import { listStaffLogins } from "@/lib/login-admin";
 import { TeamLogins } from "./team-logins";
 import { AuditLogsPanel } from "./audit-logs-panel";
 import { CoaImportButton, ProductBatchesPanel } from "./coa-import";
-import { CustomerPoExtractReviewSheet } from "./customer-po-extract-review";
+import { readCustomerPoFromFile } from "./customer-po-extract-review";
 import { PoInvoiceReceiveSheet, SupplierPaymentSheet } from "./po-invoice-receive";
 import { getBatchCoaAccess, listProductBatches } from "@/lib/coa-service";
 import {
@@ -797,7 +797,8 @@ export function ModuleWorkspace({
   const [poNumber, setPoNumber] = useState("");
   const [poDate, setPoDate] = useState("");
   const [poPdfFile, setPoPdfFile] = useState<File | null>(null);
-  const [poExtractOpen, setPoExtractOpen] = useState(false);
+  const [poReading, setPoReading] = useState(false);
+  const [poExtractHint, setPoExtractHint] = useState("");
   const [custProductId, setCustProductId] = useState("");
   const [poQty, setPoQty] = useState("");
   const [poRate, setPoRate] = useState("");
@@ -13679,38 +13680,32 @@ export function ModuleWorkspace({
         </SheetContent>
       </Sheet>
 
-      <CustomerPoExtractReviewSheet
-        open={poExtractOpen}
-        onOpenChange={setPoExtractOpen}
-        file={poPdfFile}
-        actorRole={currentUser?.role as RoleType | undefined}
-        companyId={company === "all" ? "asian" : company}
-        products={dbProducts}
-        customers={dbCustomers}
-        preferredCustomerId={poCustomerId}
-        onConfirmed={(result) => {
-          setPoNumber(result.poNumber);
-          if (result.poDate) setPoDate(result.poDate);
-          if (result.productId) setCustProductId(result.productId);
-          if (result.quantity) setPoQty(result.quantity);
-          if (result.rate) setPoRate(result.rate);
-          if (result.customerId) setPoCustomerId(result.customerId);
-        }}
-      />
-
       {/* NEW CUSTOMER PO / VERBAL ORDER SHEET */}
-      <Sheet open={poSheetOpen} onOpenChange={setPoSheetOpen}>
+      <Sheet
+        open={poSheetOpen}
+        onOpenChange={(open) => {
+          setPoSheetOpen(open);
+          if (!open) {
+            setPoReading(false);
+            setPoExtractHint("");
+          }
+        }}
+      >
         <SheetContent className="w-full sm:max-w-lg overflow-y-auto">
           <SheetHeader>
             <SheetTitle>New customer order</SheetTitle>
             <SheetDescription>
-              Customer PO (PDF) or verbal order. The PO PDF is saved to Documents.
+              Upload the Customer PO first — fields fill automatically from the document.
             </SheetDescription>
           </SheetHeader>
           <form
             className="mt-6 space-y-4"
             onSubmit={async (e) => {
               e.preventDefault();
+              if (poReading) {
+                toast.message("Still reading the PO…");
+                return;
+              }
               const customer = dbCustomers.find((c) => c.id === poCustomerId);
               const product = dbProducts.find((p) => p.id === custProductId);
               const qty = Number(poQty);
@@ -13778,11 +13773,11 @@ export function ModuleWorkspace({
                     : "Raise the sales invoice from Accounts when ready.",
                 });
                 setPoSheetOpen(false);
-                setPoExtractOpen(false);
                 setPoCustomerId("");
                 setPoNumber("");
                 setPoDate("");
                 setPoPdfFile(null);
+                setPoExtractHint("");
                 setCustProductId("");
                 setPoQty("");
                 setPoRate("");
@@ -13813,21 +13808,64 @@ export function ModuleWorkspace({
                 <input
                   type="file"
                   accept="application/pdf,image/*"
-                  onChange={(e) => {
+                  disabled={poReading}
+                  onChange={async (e) => {
                     const file = e.target.files?.[0] || null;
-                    setPoPdfFile(file);
-                    if (file) setPoExtractOpen(true);
                     e.target.value = "";
+                    setPoPdfFile(file);
+                    setPoExtractHint("");
+                    if (!file) return;
+                    setPoReading(true);
+                    const toastId = toast.loading(`Reading ${file.name}…`);
+                    try {
+                      const result = await readCustomerPoFromFile({
+                        file,
+                        actorRole: currentUser?.role as RoleType | undefined,
+                        companyId: company === "all" ? "asian" : company,
+                        products: dbProducts,
+                        customers: dbCustomers,
+                        preferredCustomerId: poCustomerId || undefined,
+                      });
+                      if (result.poNumber) setPoNumber(result.poNumber);
+                      if (result.poDate) setPoDate(result.poDate);
+                      if (result.quantity) setPoQty(result.quantity);
+                      if (result.rate) setPoRate(result.rate);
+                      if (result.customerId) setPoCustomerId(result.customerId);
+                      if (result.productId) setCustProductId(result.productId);
+                      if (result.productName && !result.productId) {
+                        setPoExtractHint(`PO product: ${result.productName} — pick matching catalog product`);
+                      } else if (result.customerName && !result.customerId) {
+                        setPoExtractHint(`PO buyer: ${result.customerName} — pick matching customer`);
+                      } else {
+                        setPoExtractHint("");
+                      }
+                      if (result.warning) {
+                        toast.warning(result.warning, { id: toastId });
+                      } else {
+                        toast.success("Order form filled from the PO", { id: toastId });
+                      }
+                    } catch (err) {
+                      toast.error(
+                        err instanceof Error ? err.message : "Could not read this PO.",
+                        { id: toastId },
+                      );
+                    } finally {
+                      setPoReading(false);
+                    }
                   }}
                 />
-                {poPdfFile ? (
+                {poReading ? (
                   <span className="mt-1 block text-[11px] text-muted-foreground">
-                    Attached: {poPdfFile.name} — customer, PO number, date, product, qty and rate
-                    are filled from this document. Review the popup, then confirm.
+                    Reading document and filling fields…
+                  </span>
+                ) : poPdfFile ? (
+                  <span className="mt-1 block text-[11px] text-muted-foreground">
+                    Attached: {poPdfFile.name}
+                    {poExtractHint ? ` — ${poExtractHint}` : " — form filled from this document."}
                   </span>
                 ) : (
                   <span className="mt-1 block text-[11px] text-muted-foreground">
-                    Upload first. Fields below are filled automatically from the document.
+                    Upload first. Customer, PO number, date, product, qty and rate fill automatically.
                   </span>
                 )}
               </label>
@@ -13874,6 +13912,11 @@ export function ModuleWorkspace({
                   </option>
                 ))}
               </select>
+              {poExtractHint ? (
+                <span className="mt-1 block text-[11px] text-amber-700 dark:text-amber-400">
+                  {poExtractHint}
+                </span>
+              ) : null}
             </label>
             <div className="grid grid-cols-3 gap-3">
               <label className="drawer-field">
