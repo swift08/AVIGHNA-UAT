@@ -25,7 +25,8 @@ export const ROLE_NAMES: Record<RoleType, string> = {
   supervisor: "Supervisor",
   /** @deprecated Merged into Supervisor — kept for legacy logins / metadata. */
   accounts: "Supervisor",
-  logistics: "Logistics / Driver",
+  /** Internally still `logistics` for DB/metadata compatibility. */
+  logistics: "Warehouse Manager",
   custom: "Custom access",
 };
 
@@ -99,8 +100,8 @@ export const ACCESS_FEATURES: AccessFeature[] = [
   },
   {
     id: "logistics",
-    name: "Logistics / Driver",
-    description: "Driver app: assigned trips, navigation, and proof of delivery",
+    name: "Warehouse",
+    description: "Warehouse desk: release orders for delivery with a photo",
     permissions: [
       "logistics.view",
       "logistics.dispatch",
@@ -405,9 +406,9 @@ export const PERMISSION_LABELS: Record<string, { name: string; module: string }>
   "invoices.generate": { name: "Generate Invoices", module: "Finance" },
   "payments.record": { name: "Record Payments", module: "Finance" },
   "finance.view_amounts": { name: "View Revenue & Amounts", module: "Finance" },
-  "logistics.view": { name: "View Deliveries", module: "Logistics" },
-  "logistics.dispatch": { name: "Assign & Dispatch Vehicles", module: "Logistics" },
-  "logistics.deliver": { name: "Complete & Confirm Deliveries", module: "Logistics" },
+  "logistics.view": { name: "View Warehouse Orders", module: "Warehouse" },
+  "logistics.dispatch": { name: "Release Orders for Delivery", module: "Warehouse" },
+  "logistics.deliver": { name: "Confirm Warehouse Releases", module: "Warehouse" },
   "leads.view": { name: "View Lead Pipeline", module: "CRM" },
   "leads.manage": { name: "Add & Manage Leads", module: "CRM" },
   "leads.convert": { name: "Convert Leads to Customers", module: "CRM" },

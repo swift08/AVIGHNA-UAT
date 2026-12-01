@@ -149,27 +149,10 @@ export function OrderDetail({
     }
   }, [order]);
 
-  // Supervisor: open assign sheet when sales left the vehicle empty.
+  // Vehicle / driver assignment removed — Warehouse Manager releases with a photo.
   useEffect(() => {
-    if (!order) {
-      setAssignVehicleMode(false);
-      return;
-    }
-    const supervisor =
-      currentUser?.role === "supervisor" ||
-      Boolean(currentUser?.roleName?.toLowerCase().includes("supervisor"));
-    if (!supervisor) return;
-    const manufacturer =
-      ("transport_mode" in order && order.transport_mode === "Manufacturer Vehicle") ||
-      ("assigned_vehicle" in order && order.assigned_vehicle === "Manufacturer Arranged");
-    const fleet =
-      "assigned_vehicle" in order &&
-      order.assigned_vehicle &&
-      order.assigned_vehicle !== "Manufacturer Arranged";
-    if (!manufacturer && !fleet) {
-      setAssignVehicleMode(true);
-    }
-  }, [order, currentUser?.role, currentUser?.roleName]);
+    if (!order) setAssignVehicleMode(false);
+  }, [order]);
 
   const isSuperAdmin = currentUser?.role === "super_admin" || hasPermission("*");
   const isSupervisor =
@@ -559,53 +542,24 @@ export function OrderDetail({
                     <div className="flex justify-between items-center gap-2">
                       <div>
                         <p className="font-semibold text-amber-600 dark:text-amber-400">
-                          No Vehicle Assigned
+                          Awaiting warehouse release
                         </p>
                         <p className="text-[11px] text-muted-foreground">
-                          {isSupervisor
-                            ? "Sales left this empty — assign a company vehicle and driver."
-                            : "Assign now, or leave for Supervisor to assign later."}
+                          Warehouse Manager will release this order with a photo (Going for
+                          delivery).
                         </p>
                       </div>
-                      <span className="status warning shrink-0">Pending Vehicle</span>
+                      <span className="status warning shrink-0">Pending warehouse</span>
                     </div>
                   )}
                 </div>
               )}
 
-              {canAssignVehicle && (
-                <Button
-                  size="sm"
-                  variant={isSupervisor && needsVehicleAssignment ? "default" : "outline"}
-                  className="w-full text-xs font-semibold gap-1.5 cursor-pointer"
-                  onClick={() => {
-                    setAssignVehicleMode(true);
-                    setSelectedTransportMode(
-                      ("transport_mode" in order && order.transport_mode) ||
-                        "Logistics / Assigned Vehicle",
-                    );
-                    setAssignPlateNumber(
-                      "assigned_vehicle" in order &&
-                        order.assigned_vehicle &&
-                        order.assigned_vehicle !== "Manufacturer Arranged"
-                        ? order.assigned_vehicle
-                        : "",
-                    );
-                    setAssignDriverName(
-                      ("assigned_driver" in order && order.assigned_driver) || "",
-                    );
-                    setAssignDriverPhone(
-                      ("assigned_driver_phone" in order && order.assigned_driver_phone) || "",
-                    );
-                  }}
-                >
-                  <Truck className="size-3.5" />
-                  {isSupervisor && needsVehicleAssignment
-                    ? "Assign Vehicle (sales did not)"
-                    : hasFleetVehicle
-                      ? "Reassign Vehicle / Transport"
-                      : "Assign Vehicle / Transport"}
-                </Button>
+              {(order.status === "Ready to dispatch" || order.status === "Approved") && (
+                <p className="text-[11px] text-muted-foreground rounded-lg border border-border bg-muted/20 px-3 py-2">
+                  Warehouse Manager releases this order with a photo → Going for delivery. Supervisor
+                  can then mark Delivered, Partial, Incomplete, or Failed.
+                </p>
               )}
             </div>
 
@@ -614,7 +568,7 @@ export function OrderDetail({
               "Order created",
               "Approval",
               "Invoice generated",
-              "Logistics dispatch",
+              "Warehouse release",
               "Delivery completed",
             ].map((step, i) => {
               const isDone =
@@ -1447,21 +1401,7 @@ export function OrderTable({
 
     return (
       <div className="flex items-center gap-2 justify-end shrink-0">
-        {canAssign ? (
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-7 gap-1 px-2 text-[10px] font-semibold"
-            onClick={(e) => {
-              e.stopPropagation();
-              setSelected(o);
-            }}
-            title="Assign vehicle — sales did not assign"
-          >
-            <Truck className="size-3" />
-            Assign vehicle
-          </Button>
-        ) : null}
+        {null}
         {currentUser?.role === "super_admin" ? (
           <Button
             variant="ghost"

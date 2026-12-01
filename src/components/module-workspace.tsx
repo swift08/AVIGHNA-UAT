@@ -151,6 +151,9 @@ import {
   dispatchDelivery,
   completeDelivery,
   markOrderDispatched,
+  warehouseReleaseOrder,
+  updateOrderFulfillmentStatus,
+  type FulfillmentStatus,
   deliveryProofReady,
   deleteFieldVisit,
   deleteCustomer,
@@ -695,7 +698,21 @@ export function ModuleWorkspace({
   const [viewingInvoice, setViewingInvoice] = useState<DBInvoice | null>(null);
   const [viewingOrder, setViewingOrder] = useState<DBOrder | null>(null);
 
-  // Logistics POD modal state
+  // Warehouse Manager release (photo → Going for delivery)
+  const [warehouseOrder, setWarehouseOrder] = useState<DBOrder | null>(null);
+  const [warehousePhoto, setWarehousePhoto] = useState<string | null>(null);
+  const [warehouseNotes, setWarehouseNotes] = useState("");
+  const [warehouseSaving, setWarehouseSaving] = useState(false);
+  const [warehousePhotoError, setWarehousePhotoError] = useState("");
+
+  // Warehouse Manager release (photo → Going for delivery)
+  const [warehouseOrder, setWarehouseOrder] = useState<DBOrder | null>(null);
+  const [warehousePhoto, setWarehousePhoto] = useState<string | null>(null);
+  const [warehouseNotes, setWarehouseNotes] = useState("");
+  const [warehouseSaving, setWarehouseSaving] = useState(false);
+  const [warehousePhotoError, setWarehousePhotoError] = useState("");
+
+  // Legacy POD modal state
   const [podModal, setPodModal] = useState(false);
   const [selectedDeliveryForPod, setSelectedDeliveryForPod] = useState<DBDelivery | null>(null);
   const [podOutcome, setPodOutcome] = useState<"Delivered" | "Partially Delivered" | "Failed">(
@@ -2574,9 +2591,91 @@ export function ModuleWorkspace({
     }
   };
 
+  const openWarehouseRelease = (order: DBOrder) => {
+    setWarehouseOrder(order);
+    setWarehousePhoto(null);
+    setWarehouseNotes("");
+    setWarehousePhotoError("");
+  };
+
+  const captureWarehousePhoto = async () => {
+    setWarehousePhotoError("");
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error("Camera is not available on this device.");
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" } },
+        audio: false,
+      });
+      const video = document.createElement("video");
+      video.srcObject = stream;
+      video.setAttribute("playsinline", "true");
+      await video.play();
+      await new Promise((r) => setTimeout(r, 350));
+      const canvas = document.createElement("canvas");
+      canvas.width = video.videoWidth || 1280;
+      canvas.height = video.videoHeight || 720;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Could not capture photo.");
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      stream.getTracks().forEach((t) => t.stop());
+      setWarehousePhoto(canvas.toDataURL("image/jpeg", 0.85));
+    } catch (err) {
+      setWarehousePhotoError(
+        err instanceof Error ? err.message : "Could not open the camera. Allow camera access and retry.",
+      );
+    }
+  };
+
+  const handleWarehouseRelease = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!warehouseOrder) return;
+    if (!warehousePhoto) {
+      setWarehousePhotoError("Take a warehouse photo before releasing this order.");
+      toast.error("Photo required", { description: "Upload or capture a release photo." });
+      return;
+    }
+    setWarehouseSaving(true);
+    try {
+      await warehouseReleaseOrder({
+        orderId: warehouseOrder.id,
+        companyId: warehouseOrder.company_id,
+        photoDataUrl: warehousePhoto,
+        releasedByName: currentUser?.name || "Warehouse Manager",
+        notes: warehouseNotes.trim() || undefined,
+      });
+      toast.success("Going for delivery", {
+        description: `Order #${warehouseOrder.id} released from warehouse.`,
+      });
+      setWarehouseOrder(null);
+      setWarehousePhoto(null);
+      reloadData();
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setWarehouseSaving(false);
+    }
+  };
+
+  const handleSupervisorFulfillment = async (order: DBOrder, status: FulfillmentStatus) => {
+    try {
+      await updateOrderFulfillmentStatus({
+        orderId: order.id,
+        companyId: order.company_id,
+        status,
+        updatedByName: currentUser?.name || "Supervisor",
+      });
+      toast.success(`Order #${order.id} → ${status}`);
+      reloadData();
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const handleOpenPodModal = (delivery: DBDelivery) => {
     if (currentUser?.role !== "logistics") {
-      toast.error("Only the assigned driver can submit proof of delivery.");
+      toast.error("Only the warehouse manager can submit proof.");
       return;
     }
     setSelectedDeliveryForPod(delivery);
@@ -7171,8 +7270,8 @@ export function ModuleWorkspace({
         ) : (
         <>
           <p className="text-xs text-muted-foreground mb-4">
-            Create Sales and Logistics / Driver logins under Team logins. Add fleet vehicles here.
-            On the Order desk, allot a vehicle and assign the driver at dispatch.
+            Create Sales, Warehouse Manager, or Supervisor logins under Team logins. Warehouse
+            Manager releases orders with a photo (Going for delivery). Fleet is optional.
           </p>
 
           <div className="kpi-grid mb-6">
@@ -7473,696 +7572,142 @@ export function ModuleWorkspace({
           })()}
         </>
       ) : module === "logistics" ? (
-        <>
-          {(() => {
-            const isDriver = currentUser?.role === "logistics";
-            // Supervisor: read-only trip board. Super Admin can assign like Order Desk.
-            const isLogisticsOversight = isSupervisor && !isSuperAdmin;
-            const canAssignVehicle =
-              !isDriver &&
-              !isLogisticsOversight &&
-              (isSuperAdmin ||
-                hasPermission("logistics.dispatch") ||
-                hasPermission("orders.edit"));
+        (() => {
+          const isWarehouse = currentUser?.role === "logistics";
+          const canRelease =
+            isWarehouse ||
+            isSuperAdmin ||
+            hasPermission("logistics.deliver") ||
+            hasPermission("logistics.dispatch");
+          const canSupervisorUpdate =
+            isSupervisor || isSuperAdmin || hasPermission("orders.approve");
+          const warehouseOrders = dbOrders.filter((o) =>
+            [
+              "Ready to dispatch",
+              "Out for delivery",
+              "Approved",
+              "Partially Delivered",
+              "Incomplete",
+              "Failed Delivery",
+            ].includes(o.status),
+          );
+          const statusLabel = (status: string) =>
+            status === "Out for delivery" ? "Going for delivery" : status;
 
-            // Driver sees ONLY trips explicitly assigned to them
-            const driverTrips = isDriver
-              ? dbDeliveries.filter((d) =>
-                  (d.driver_name || "")
-                    .toLowerCase()
-                    .includes((currentUser?.name || "").toLowerCase()),
-                )
-              : dbDeliveries;
+          return (
+            <div className="space-y-5">
+              <div className="min-w-0">
+                <h2 className="text-lg font-bold text-foreground">
+                  {isWarehouse ? "Warehouse desk" : "Warehouse & fulfillment"}
+                </h2>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  {isWarehouse
+                    ? "Open an order, upload a release photo, and mark it Going for delivery. No vehicle or driver assignment."
+                    : "Review warehouse releases. Update delivery as Delivered, Partial, Incomplete, or Failed."}
+                </p>
+              </div>
 
-            const outForDeliveryTrips = dbDeliveries.filter(
-              (d) => d.status === "Out for delivery",
-            );
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                {warehouseOrders.map((order) => {
+                  const inv = dbInvoices.find((i) => i.order_id === order.id);
+                  const ready =
+                    order.status === "Ready to dispatch" || order.status === "Approved";
+                  return (
+                    <article
+                      key={order.id}
+                      className="logistics-card rounded-xl border border-border bg-card p-4 space-y-3 flex flex-col"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                            Order #{order.id} ·{" "}
+                            {companies.find((c) => c.id === order.company_id)?.short || "—"}
+                          </p>
+                          <h3 className="mt-0.5 text-sm font-extrabold text-foreground truncate">
+                            {order.customer_name}
+                          </h3>
+                          <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2">
+                            {order.items_summary || "Items"}
+                          </p>
+                        </div>
+                        <span className="status brand shrink-0">{statusLabel(order.status)}</span>
+                      </div>
 
-            // Orders awaiting vehicle & driver assignment from Order Desk (must have invoice generated)
-            const ordersReadyForAssignment = dbOrders.filter(
-              (o) =>
-                o.status === "Ready to dispatch" && !dbDeliveries.some((d) => d.order_id === o.id),
-            );
-
-            if (isLogisticsOversight) {
-              return (
-                <div className="space-y-5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-primary/25 bg-primary/10 px-2.5 py-1 text-[11px] font-bold text-primary">
-                      <Truck className="size-3.5" />
-                      {outForDeliveryTrips.length} out for delivery
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-                    {outForDeliveryTrips.map((delivery) => {
-                      const order = dbOrders.find((o) => o.id === delivery.order_id);
-                      const destination =
-                        order?.delivery_address ||
-                        order?.destination_city ||
-                        "Destination not set";
-                      return (
-                        <article
-                          key={delivery.id || delivery.order_id}
-                          className="logistics-card rounded-xl border border-border bg-card p-4 space-y-3"
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
-                                Order #{delivery.order_id} ·{" "}
-                                {companies.find((c) => c.id === delivery.company_id)?.short || "—"}
-                              </p>
-                              <h3 className="mt-0.5 text-sm font-extrabold text-foreground truncate">
-                                {order?.customer_name || "Customer"}
-                              </h3>
-                            </div>
-                            <span className="status brand shrink-0">Out for delivery</span>
-                          </div>
-
-                          <div className="rounded-xl border border-border/70 bg-muted/25 p-3 space-y-2 text-xs">
-                            <div className="flex items-start justify-between gap-2">
-                              <span className="text-muted-foreground font-medium shrink-0">
-                                With
-                              </span>
-                              <span className="font-semibold text-foreground text-right">
-                                {delivery.driver_name || "—"}
-                                {delivery.vehicle_number ? (
-                                  <span className="block text-[11px] font-mono font-normal text-muted-foreground">
-                                    {delivery.vehicle_number}
-                                  </span>
-                                ) : null}
-                              </span>
-                            </div>
-                            <div className="pt-2 border-t border-border/50">
-                              <span className="text-muted-foreground font-medium block">
-                                Going to
-                              </span>
-                              <span className="mt-0.5 block font-medium text-foreground leading-snug">
-                                {destination}
-                              </span>
-                            </div>
-                          </div>
-                        </article>
-                      );
-                    })}
-                  </div>
-
-                  {outForDeliveryTrips.length === 0 && (
-                    <div className="py-12 text-center rounded-2xl border border-dashed border-border bg-card p-8">
-                      <Truck className="size-8 mx-auto text-muted-foreground/50 mb-3" />
-                      <h3 className="text-sm font-bold text-foreground">Nothing out for delivery</h3>
-                      <p className="text-xs text-muted-foreground mt-1 max-w-sm mx-auto">
-                        Active trips appear here with the driver and destination only.
-                      </p>
-                    </div>
-                  )}
-                </div>
-              );
-            }
-
-            return (
-              <div className="space-y-6">
-                {/* Header & Sub-Tabs */}
-                <div className="flex flex-wrap justify-between items-center gap-3">
-                  <div className="min-w-0">
-                    <h2 className="text-lg font-bold text-foreground">
-                      {isDriver ? "My trips" : "Logistics & Fleet Operations"}
-                    </h2>
-                    <p className="text-xs text-muted-foreground mt-0.5">
-                      {isDriver
-                        ? `${driverTrips.length} trip${driverTrips.length === 1 ? "" : "s"} assigned to you`
-                        : "Centralized vehicle assignment, delivery tracking, and POD verification."}
-                    </p>
-                  </div>
-
-                  {!isDriver && (
-                    <div className="logistics-switch flex items-center gap-2 bg-muted/50 p-1.5 rounded-xl border border-border">
-                      <Button
-                        size="sm"
-                        variant={logisticsActiveTab === "trips" ? "default" : "ghost"}
-                        className="text-xs h-8 font-semibold"
-                        onClick={() => setLogisticsActiveTab("trips")}
-                      >
-                        <Truck className="size-3.5 mr-1.5" />
-                        Active & Completed Trips ({dbDeliveries.length})
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant={logisticsActiveTab === "order_desk" ? "default" : "ghost"}
-                        className="text-xs h-8 font-semibold"
-                        onClick={() => setLogisticsActiveTab("order_desk")}
-                      >
-                        <Package className="size-3.5 mr-1.5" />
-                        Order Desk: Ready for Assignment ({ordersReadyForAssignment.length})
-                      </Button>
-                    </div>
-                  )}
-                </div>
-
-                {isDriver && (
-                  <div className="logistics-driver-banner rounded-xl border border-primary/20 bg-primary/5 p-3.5 text-xs">
-                    <div className="flex items-start gap-2.5 min-w-0">
-                      <span className="flex size-7 items-center justify-center rounded-lg bg-primary/10 text-primary shrink-0">
-                        <Truck className="size-4" />
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <p className="font-bold text-foreground">Assigned trips</p>
-                          <span className="text-[11px] font-bold text-primary shrink-0 tabular-nums">
-                            {driverTrips.length}
+                      <div className="text-xs space-y-1 rounded-lg border border-border/70 bg-muted/20 p-2.5">
+                        <div className="flex justify-between gap-2">
+                          <span className="text-muted-foreground">Amount</span>
+                          <span className="font-bold">
+                            {order.total_amount ? money(order.total_amount) : "—"}
                           </span>
                         </div>
-                        <p className="text-[11px] text-muted-foreground mt-0.5 leading-snug">
-                          First mark Order Dispatched when you leave the godown, then submit POD at
-                          the customer.
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* VIEW 1: TRIPS (Driver View or Order Desk Trips View) */}
-                {(isDriver || logisticsActiveTab === "trips") && (
-                  <div
-                    className={
-                      isDriver
-                        ? "grid grid-cols-1 gap-4"
-                        : "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"
-                    }
-                  >
-                    {driverTrips.map((delivery) => {
-                      const order = dbOrders.find((o) => o.id === delivery.order_id);
-                      const matchingCustomer = dbCustomers.find(
-                        (c) => c.name === order?.customer_name,
-                      );
-                      const invoice = dbInvoices.find(
-                        (i) => i.order_id === delivery.order_id || i.id === delivery.invoice_id,
-                      );
-
-                      return (
-                        <article
-                          className="logistics-card flex flex-col justify-between"
-                          key={delivery.id || delivery.order_id}
-                        >
-                          <div>
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="flex size-9 items-center justify-center rounded-xl bg-primary/10 text-primary">
-                                <Truck size={18} />
-                              </span>
-                              <span
-                                className={`status ${
-                                  delivery.status === "Delivered"
-                                    ? "success"
-                                    : delivery.status === "Partially Delivered"
-                                      ? "warning"
-                                      : delivery.status === "Failed"
-                                        ? "danger"
-                                        : delivery.status === "Queued"
-                                          ? "warning"
-                                          : "brand"
-                                }`}
-                              >
-                                {delivery.status === "Queued"
-                                  ? "Queued — mark Order Dispatched"
-                                  : delivery.status}
-                              </span>
-                            </div>
-
-                            <div className="mt-3">
-                              <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block">
-                                Order #{delivery.order_id} ·{" "}
-                                {companies.find((c) => c.id === delivery.company_id)?.short}
-                              </span>
-                              <h3 className="text-base font-extrabold text-foreground tracking-tight mt-0.5">
-                                {order?.customer_name || "Customer"}
-                              </h3>
-                              <p className="text-xs text-muted-foreground mt-0.5 line-clamp-1">
-                                {order?.items_summary || "Order Items"}
-                              </p>
-                              {parsePurchaseReference(order?.items_summary) ? (
-                                <p className="text-[11px] font-semibold text-foreground mt-1">
-                                  Purchase Ref:{" "}
-                                  <span className="font-mono text-primary">
-                                    {parsePurchaseReference(order?.items_summary)}
-                                  </span>
-                                </p>
-                              ) : null}
-                              <div className="flex items-center justify-between mt-2 pt-2 border-t border-border/50 text-xs font-semibold">
-                                <span className="text-emerald-600 dark:text-emerald-400 font-bold">
-                                  {order?.total_amount ? money(order.total_amount) : "—"}
-                                </span>
-                                {invoice && (
-                                  <span className="text-[11px] font-mono text-muted-foreground">
-                                    Inv #{invoice.id}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-
-                            {/* Trip Assignment Details */}
-                            <div className="mt-3 p-3 rounded-xl bg-muted/30 border border-border/60 space-y-2 text-xs">
-                              <div className="flex items-center justify-between">
-                                <span className="text-muted-foreground font-medium">
-                                  Vehicle No:
-                                </span>
-                                <span className="font-bold font-mono text-foreground">
-                                  {delivery.vehicle_number}
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between">
-                                <span className="text-muted-foreground font-medium">Driver:</span>
-                                <span className="font-semibold text-foreground">
-                                  {delivery.driver_name}
-                                </span>
-                              </div>
-                              {delivery.remarks && (
-                                <div className="flex items-center justify-between text-[11px]">
-                                  <span className="text-muted-foreground font-medium">
-                                    Schedule:
-                                  </span>
-                                  <span className="font-medium text-foreground">
-                                    {delivery.remarks.split(" | ")[0]}
-                                  </span>
-                                </div>
-                              )}
-                              {order?.delivery_address && (
-                                <div className="pt-2 border-t border-border/50 text-[11px]">
-                                  <span className="text-muted-foreground block font-medium">
-                                    Delivery Address:
-                                  </span>
-                                  <span className="text-foreground font-medium mt-0.5 block">
-                                    {order.delivery_address}
-                                  </span>
-                                </div>
-                              )}
-                              {matchingCustomer?.phone && (
-                                <div className="pt-2 border-t border-border/50 flex items-center justify-between">
-                                  <span className="text-muted-foreground">Customer Phone:</span>
-                                  <a
-                                    href={`tel:${matchingCustomer.phone}`}
-                                    className="inline-flex items-center gap-1 font-bold text-primary hover:underline"
-                                  >
-                                    <Phone className="size-3" />
-                                    <span>{matchingCustomer.phone}</span>
-                                  </a>
-                                </div>
-                              )}
-                            </div>
+                        {inv ? (
+                          <div className="flex justify-between gap-2">
+                            <span className="text-muted-foreground">Invoice</span>
+                            <span className="font-mono font-semibold">#{inv.id}</span>
                           </div>
+                        ) : null}
+                        {order.delivery_address ? (
+                          <p className="pt-1 border-t border-border/50 text-[11px] text-foreground leading-snug">
+                            {order.delivery_address}
+                          </p>
+                        ) : null}
+                      </div>
 
-                          <div className="mt-4 pt-3 border-t border-border space-y-3">
-                            {/* Delivery items + product analysis report (COA) for the driver */}
-                            {(() => {
-                              const line = parseOrderItemsSummary(order?.items_summary);
-                              const productName = line?.productName || order?.items_summary || "Delivery item";
-                              const productKey = (line?.productName || "").trim().toLowerCase();
-                              const matchedProduct = productKey
-                                ? dbProducts.find((p) => {
-                                    const name = p.name.trim().toLowerCase();
-                                    const code = (p.code || "").trim().toLowerCase();
-                                    return (
-                                      name === productKey ||
-                                      code === productKey ||
-                                      name.includes(productKey) ||
-                                      productKey.includes(name)
-                                    );
-                                  })
-                                : undefined;
-                              const purchaseRef = parsePurchaseReference(order?.items_summary);
-                              return (
-                                <div className="rounded-xl border border-border bg-muted/20 p-3 space-y-2">
-                                  <div className="flex items-start justify-between gap-2">
-                                    <div className="min-w-0">
-                                      <p className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">
-                                        Delivery items on this trip
-                                      </p>
-                                      <p className="text-xs font-bold text-foreground mt-0.5 truncate">
-                                        {line
-                                          ? `${line.productName} · ${line.quantity}`
-                                          : productName}
-                                      </p>
-                                      {purchaseRef ? (
-                                        <p className="text-[11px] font-semibold text-foreground mt-0.5">
-                                          Purchase Ref:{" "}
-                                          <span className="font-mono text-primary">{purchaseRef}</span>
-                                        </p>
-                                      ) : null}
-                                    </div>
-                                    <Package className="size-4 text-primary shrink-0 mt-0.5" />
-                                  </div>
-                                  {matchedProduct?.id ? (
-                                    <ProductBatchesPanel
-                                      productId={matchedProduct.id}
-                                      productName={matchedProduct.name}
-                                      tone="delivery"
-                                    />
-                                  ) : (
-                                    <p className="text-[11px] text-muted-foreground">
-                                      Analysis report unavailable — product catalog link not found for
-                                      this item.
-                                    </p>
-                                  )}
-                                </div>
-                              );
-                            })()}
+                      <div className="mt-auto space-y-2 pt-1">
+                        {canRelease && ready ? (
+                          <Button
+                            size="sm"
+                            className="w-full h-9 text-xs font-bold gap-1.5"
+                            onClick={() => openWarehouseRelease(order)}
+                          >
+                            <Camera className="size-3.5" />
+                            Release with photo
+                          </Button>
+                        ) : null}
 
-                            {/* Accounts sales invoice travels with the driver's order */}
-                            {invoice ? (
+                        {canSupervisorUpdate && !ready ? (
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {(
+                              [
+                                ["Delivered", "Delivered"],
+                                ["Partially Delivered", "Partial"],
+                                ["Incomplete", "Incomplete"],
+                                ["Failed Delivery", "Failed"],
+                              ] as const
+                            ).map(([value, label]) => (
                               <Button
+                                key={value}
+                                type="button"
                                 size="sm"
                                 variant="outline"
-                                className="w-full h-9 text-xs font-semibold gap-1.5"
-                                onClick={() => handleOpenInvoiceModal(delivery.order_id)}
+                                className="h-8 text-[11px] font-semibold"
+                                disabled={order.status === value}
+                                onClick={() => void handleSupervisorFulfillment(order, value)}
                               >
-                                <FileCheck2 className="size-3.5 text-primary" />
-                                View Sales Invoice · {invoice.id}
+                                {label}
                               </Button>
-                            ) : (
-                              <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
-                                Waiting for Accounts to raise the sales invoice on this order.
-                              </div>
-                            )}
-
-                            {(delivery.gps_latitude != null ||
-                              (delivery.photos && delivery.photos.length > 0)) && (
-                              <div className="space-y-2">
-                                {(() => {
-                                  const coords = parseMapCoords(
-                                    delivery.gps_latitude,
-                                    delivery.gps_longitude,
-                                  );
-                                  if (!coords) return null;
-                                  return (
-                                    <button
-                                      type="button"
-                                      onClick={() => void openMapsAt(coords.lat, coords.lng)}
-                                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 px-2.5 py-1 rounded-lg border border-emerald-500/20 transition-colors cursor-pointer"
-                                    >
-                                      <MapPin className="size-3.5 shrink-0" />
-                                      <span>
-                                        GPS: {coords.lat.toFixed(4)}, {coords.lng.toFixed(4)} · Open
-                                        Maps
-                                      </span>
-                                    </button>
-                                  );
-                                })()}
-                                {delivery.photos && delivery.photos.length > 0 && (
-                                  <div className="flex flex-wrap gap-2">
-                                    {delivery.photos.map((photoUrl, idx) => (
-                                      <button
-                                        key={idx}
-                                        type="button"
-                                        onClick={() => setSelectedVisitPhoto(photoUrl)}
-                                        className="size-14 rounded-xl overflow-hidden border border-border hover:border-primary shadow-xs cursor-pointer"
-                                        title="Delivery photo"
-                                      >
-                                        <img
-                                          src={photoUrl}
-                                          alt={`Delivery proof ${idx + 1}`}
-                                          className="w-full h-full object-cover"
-                                        />
-                                      </button>
-                                    ))}
-                                  </div>
-                                )}
-                              </div>
-                            )}
-
-                            {/* Driver: Order Dispatched (leave godown) → then Submit POD */}
-                            {isDriver && delivery.status === "Queued" && (
-                              <Button
-                                size="sm"
-                                className="w-full h-9 text-xs font-bold gap-1.5 bg-primary text-primary-foreground shadow-xs"
-                                onClick={() => void handleMarkOrderDispatched(delivery)}
-                              >
-                                <Truck className="size-3.5" />
-                                Order Dispatched
-                              </Button>
-                            )}
-                            {isDriver && delivery.status === "Out for delivery" && (
-                              <Button
-                                size="sm"
-                                className="w-full h-9 text-xs font-bold gap-1.5 bg-primary text-primary-foreground shadow-xs"
-                                onClick={() => handleOpenPodModal(delivery)}
-                              >
-                                <Check className="size-3.5" />
-                                Submit POD
-                              </Button>
-                            )}
-
-                            {/* STATUS OUTCOME BADGES */}
-                            {delivery.status === "Delivered" && (
-                              <div className="space-y-2">
-                                <div className="flex items-center justify-center gap-1.5 text-xs font-bold text-success py-2 bg-success/10 rounded-lg border border-success/20">
-                                  <Check className="size-4" />
-                                  <span>Delivered in Full (POD Verified)</span>
-                                </div>
-                                {(() => {
-                                  const isMfr =
-                                    delivery.transport_mode === "Manufacturer Vehicle" ||
-                                    delivery.vehicle_number === "Manufacturer Arranged" ||
-                                    delivery.vehicle_number?.toLowerCase().includes("manufacturer");
-                                  if (isMfr) {
-                                    return (
-                                      <div className="p-2 rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-400 text-[11px] font-semibold text-center border border-blue-500/20">
-                                        Manufacturer-Arranged Transport (Direct Collection)
-                                      </div>
-                                    );
-                                  }
-
-                                  const vPlate = delivery.vehicle_number;
-                                  const matchedVeh = dbVehicles.find(
-                                    (v) =>
-                                      v.plate_number.toUpperCase() === vPlate?.toUpperCase() ||
-                                      v.id.toUpperCase() === vPlate?.toUpperCase(),
-                                  );
-                                  const currentStatus =
-                                    matchedVeh?.status || "Dispatched / On Delivery";
-                                  const isAvailable =
-                                    currentStatus === "Available / At Godown" ||
-                                    currentStatus === "Returned to Godown";
-                                  const canUpdateReturn =
-                                    currentUser?.role === "logistics" ||
-                                    hasPermission("logistics.dispatch");
-
-                                  return (
-                                    <div className="rounded-xl border border-border p-2.5 bg-muted/20 space-y-2 text-xs">
-                                      <div className="flex items-center justify-between">
-                                        <span className="text-[11px] text-muted-foreground font-medium">
-                                          Vehicle Status:
-                                        </span>
-                                        <span
-                                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                                            isAvailable
-                                              ? "bg-emerald-500/15 text-emerald-600 border-emerald-500/30"
-                                              : "bg-amber-500/15 text-amber-600 border-amber-500/30"
-                                          }`}
-                                        >
-                                          {currentStatus}
-                                        </span>
-                                      </div>
-                                      {canUpdateReturn && !isAvailable && (
-                                        <Button
-                                          size="sm"
-                                          variant="outline"
-                                          className="w-full text-xs font-semibold h-8 gap-1.5 cursor-pointer text-primary hover:bg-primary/10 border-primary/30"
-                                          onClick={() => handleMarkVehicleReturned(vPlate)}
-                                        >
-                                          <Truck className="size-3.5" />
-                                          Mark Returned to Godown / Available
-                                        </Button>
-                                      )}
-                                    </div>
-                                  );
-                                })()}
-                              </div>
-                            )}
-
-                            {delivery.status === "Partially Delivered" && (
-                              <div className="flex flex-col items-center justify-center gap-0.5 text-xs font-bold text-warning py-2 bg-warning/10 rounded-lg border border-warning/20">
-                                <span>Partially Delivered</span>
-                                <span className="text-[10px] font-normal text-muted-foreground">
-                                  Qty: {delivery.delivered_quantity} delivered ·{" "}
-                                  {delivery.remaining_quantity} returned
-                                </span>
-                              </div>
-                            )}
-
-                            {delivery.status === "Failed" && (
-                              <div className="flex flex-col items-center justify-center gap-0.5 text-xs font-bold text-danger py-2 bg-danger/10 rounded-lg border border-danger/20">
-                                <span>Delivery Attempt Failed</span>
-                                {delivery.failure_reason && (
-                                  <span className="text-[10px] font-normal text-muted-foreground">
-                                    Reason: {delivery.failure_reason}
-                                  </span>
-                                )}
-                              </div>
-                            )}
-
-                            {isSuperAdmin && (
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="w-full h-7 text-xs text-destructive hover:bg-destructive/10 cursor-pointer"
-                                onClick={() => {
-                                  setDeleteTarget({
-                                    type: "Delivery Dispatch",
-                                    id: delivery.id || delivery.order_id,
-                                    name: `Dispatch for Order #${delivery.order_id}`,
-                                    onDelete: async () => {
-                                      if (delivery.id)
-                                        await deleteDelivery(delivery.id, currentUser?.name);
-                                      setDbDeliveries((prev) =>
-                                        prev.filter((d) => d.id !== delivery.id),
-                                      );
-                                    },
-                                  });
-                                }}
-                              >
-                                <Trash2 className="size-3 mr-1" />
-                                Delete Trip (Super Admin)
-                              </Button>
-                            )}
+                            ))}
                           </div>
-                        </article>
-                      );
-                    })}
-
-                    {driverTrips.length === 0 && (
-                      <div className="col-span-full py-12 text-center rounded-2xl border border-dashed border-border bg-card p-8">
-                        <Truck className="size-8 mx-auto text-muted-foreground/50 mb-3" />
-                        <h3 className="text-sm font-bold text-foreground">
-                          {isDriver ? "No Delivery Trips Assigned" : "No Trips In Queue"}
-                        </h3>
-                        <p className="text-xs text-muted-foreground mt-1 max-w-sm mx-auto">
-                          {isDriver
-                            ? "You do not have any active delivery trips assigned. Trips assigned to your name by the Order Desk will appear here automatically."
-                            : "No active or completed delivery trips found. Assign vehicles to ready orders via the Order Desk tab."}
-                        </p>
+                        ) : null}
                       </div>
-                    )}
-                  </div>
-                )}
-
-                {/* VIEW 2: ORDER DESK: READY FOR ASSIGNMENT (Only for authorized users, NOT drivers) */}
-                {!isDriver && logisticsActiveTab === "order_desk" && (
-                  <div className="rounded-xl border border-border bg-card overflow-hidden shadow-xs">
-                    <div className="p-4 border-b border-border bg-muted/20 flex items-center justify-between">
-                      <div>
-                        <h3 className="text-sm font-bold text-foreground">
-                          Orders Awaiting Vehicle & Driver Assignment
-                        </h3>
-                        <p className="text-xs text-muted-foreground mt-0.5">
-                          Accounts has generated commercial invoices for these approved orders.
-                          Assign a delivery date, time window, vehicle, and driver to release them
-                          to the logistics queue.
-                        </p>
-                      </div>
-                      <span className="text-xs font-semibold text-primary bg-primary/10 px-2.5 py-1 rounded-full">
-                        {ordersReadyForAssignment.length} Invoiced Orders
-                      </span>
-                    </div>
-
-                    <div className="table-scroll">
-                    <table className="data-table">
-                      <thead>
-                        <tr>
-                          <th>ORDER / CUSTOMER</th>
-                          <th>ATTACHED INVOICE</th>
-                          <th>ITEMS & VALUE</th>
-                          <th>DELIVERY DESTINATION</th>
-                          <th className="text-right">ASSIGNMENT ACTION</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {ordersReadyForAssignment.map((o) => {
-                          const matchingInv = dbInvoices.find(
-                            (i) =>
-                              i.order_id === o.id || i.id === `INV-${o.id.replace("ORD-", "")}`,
-                          );
-
-                          return (
-                            <tr key={o.id}>
-                              <td>
-                                <p className="font-semibold text-foreground">{o.customer_name}</p>
-                                <p className="text-xs text-muted-foreground">
-                                  #{o.id} · {companies.find((c) => c.id === o.company_id)?.short}
-                                </p>
-                              </td>
-                              <td>
-                                {matchingInv ? (
-                                  <button
-                                    onClick={() => handleOpenInvoiceModal(o.id)}
-                                    className="inline-flex items-center gap-1 font-mono text-xs font-bold text-primary hover:underline"
-                                  >
-                                    <FileCheck2 className="size-3" />
-                                    <span>#{matchingInv.id}</span>
-                                  </button>
-                                ) : (
-                                  <span className="text-xs text-muted-foreground">
-                                    Awaiting Invoice
-                                  </span>
-                                )}
-                              </td>
-                              <td>
-                                <p className="text-xs text-foreground font-medium">
-                                  {o.items_summary || "Items"}
-                                </p>
-                                {parsePurchaseReference(o.items_summary) ? (
-                                  <p className="text-[11px] font-semibold text-foreground mt-0.5">
-                                    Purchase Ref:{" "}
-                                    <span className="font-mono text-primary">
-                                      {parsePurchaseReference(o.items_summary)}
-                                    </span>
-                                  </p>
-                                ) : null}
-                                <p className="text-xs font-bold text-emerald-600 dark:text-emerald-400">
-                                  {money(o.total_amount)}
-                                </p>
-                              </td>
-                              <td className="text-xs text-muted-foreground max-w-xs truncate">
-                                {o.delivery_address || "Standard Client Warehouse"}
-                              </td>
-                              <td className="text-right">
-                                {canAssignVehicle ? (
-                                  <Button
-                                    size="sm"
-                                    className="h-8 text-xs font-bold gap-1.5"
-                                    onClick={() => openDispatchModal(o)}
-                                  >
-                                    <Truck className="size-3.5" />
-                                    Assign Vehicle & Driver
-                                  </Button>
-                                ) : (
-                                  <span className="text-[11px] text-muted-foreground">
-                                    Order Desk / Supervisor Only
-                                  </span>
-                                )}
-                              </td>
-                            </tr>
-                          );
-                        })}
-
-                        {ordersReadyForAssignment.length === 0 && (
-                          <tr>
-                            <td
-                              colSpan={5}
-                              className="py-12 text-center text-xs text-muted-foreground"
-                            >
-                              No invoiced orders currently awaiting vehicle assignment.
-                            </td>
-                          </tr>
-                        )}
-                      </tbody>
-                    </table>
-                    </div>
-                  </div>
-                )}
+                    </article>
+                  );
+                })}
               </div>
-            );
-          })()}
-        </>
-      ) : module === "field-visits" ? (
+
+              {warehouseOrders.length === 0 && (
+                <div className="py-12 text-center rounded-2xl border border-dashed border-border bg-card p-8">
+                  <Package className="size-8 mx-auto text-muted-foreground/50 mb-3" />
+                  <h3 className="text-sm font-bold text-foreground">No warehouse orders</h3>
+                  <p className="text-xs text-muted-foreground mt-1 max-w-sm mx-auto">
+                    Invoiced / ready orders appear here for warehouse release.
+                  </p>
+                </div>
+              )}
+            </div>
+          );
+        })()
+) : module === "field-visits" ? (
         <div
           className={
             tab === "Log a visit"
@@ -13304,6 +12849,79 @@ export function ModuleWorkspace({
                 {savingCreditLimit ? "Saving..." : "Save Credit Terms"}
               </Button>
             </div>
+          </form>
+        </SheetContent>
+      </Sheet>
+
+      {/* WAREHOUSE RELEASE — photo → Going for delivery */}
+      <Sheet
+        open={!!warehouseOrder}
+        onOpenChange={(open) => {
+          if (!open) {
+            setWarehouseOrder(null);
+            setWarehousePhoto(null);
+            setWarehousePhotoError("");
+          }
+        }}
+      >
+        <SheetContent className="w-full sm:max-w-md overflow-y-auto">
+          <SheetHeader>
+            <SheetTitle className="flex items-center gap-2">
+              <Camera className="size-5 text-primary" />
+              Warehouse release
+            </SheetTitle>
+            <SheetDescription>
+              Order #{warehouseOrder?.id} · {warehouseOrder?.customer_name}. Upload a photo to mark
+              Going for delivery.
+            </SheetDescription>
+          </SheetHeader>
+          <form onSubmit={handleWarehouseRelease} className="mt-6 space-y-4">
+            <div className="rounded-xl border border-border bg-muted/20 p-3 text-xs space-y-1">
+              <p className="font-semibold text-foreground">{warehouseOrder?.items_summary || "Items"}</p>
+              {warehouseOrder?.delivery_address ? (
+                <p className="text-muted-foreground">{warehouseOrder.delivery_address}</p>
+              ) : null}
+            </div>
+
+            <div className="space-y-2">
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full h-10 text-xs font-semibold gap-1.5"
+                onClick={() => void captureWarehousePhoto()}
+              >
+                <Camera className="size-3.5" />
+                {warehousePhoto ? "Retake photo" : "Take warehouse photo"}
+              </Button>
+              {warehousePhotoError ? (
+                <p className="text-[11px] text-destructive">{warehousePhotoError}</p>
+              ) : null}
+              {warehousePhoto ? (
+                <img
+                  src={warehousePhoto}
+                  alt="Warehouse release"
+                  className="w-full rounded-xl border border-border object-cover max-h-56"
+                />
+              ) : null}
+            </div>
+
+            <label className="drawer-field">
+              Notes (optional)
+              <textarea
+                rows={2}
+                value={warehouseNotes}
+                onChange={(e) => setWarehouseNotes(e.target.value)}
+                placeholder="Batch, bay, packing note…"
+              />
+            </label>
+
+            <Button
+              type="submit"
+              className="w-full h-10 font-bold"
+              disabled={warehouseSaving || !warehousePhoto}
+            >
+              {warehouseSaving ? "Releasing..." : "Mark Going for delivery"}
+            </Button>
           </form>
         </SheetContent>
       </Sheet>

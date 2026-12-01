@@ -485,8 +485,8 @@ export function TeamLogins() {
         <h3 className="text-sm font-bold">Team logins</h3>
         <p className="mt-1 text-xs text-muted-foreground">
           {owner
-            ? "Create Sales, Logistics / Driver, or Supervisor logins, then tweak permissions. Active Logistics / Driver accounts appear in Order Desk assign so trips go to that login."
-            : "Propose Sales, Logistics / Driver, or Supervisor. Super Admin must approve before they can sign in."}
+            ? "Create Sales, Warehouse Manager, or Supervisor logins, then tweak permissions. Warehouse Manager releases ready orders with a photo."
+            : "Propose Sales, Warehouse Manager, or Supervisor. Super Admin must approve before they can sign in."}
         </p>
       </div>
 
@@ -539,14 +539,14 @@ export function TeamLogins() {
             {assignableRoles.map((r) => (
               <option key={r} value={r}>
                 {ROLE_NAMES[r]}
-                {r === "logistics" ? " — trips, POD, driver app" : ""}
+                {r === "logistics" ? " — warehouse release photos" : ""}
               </option>
             ))}
           </select>
           {role === "logistics" ? (
             <span className="text-[11px] text-muted-foreground">
-              After creating this login, open Administration → Vehicles and assign the driver, or
-              allot them when dispatching an order.
+              Warehouse Manager sees ready orders, uploads a release photo, and marks Going for
+              delivery. No vehicle or driver assignment.
             </span>
           ) : null}
         </label>
@@ -660,7 +660,7 @@ export function TeamLogins() {
       </div>
 
       <p className="text-[11px] text-muted-foreground">
-        On Logistics → Order Desk, select this login when assigning a trip — it then appears on their Overview and My deliveries.
+        Warehouse Manager opens Warehouse, selects the order, uploads a photo, and marks Going for delivery.
         {isDemoAuthEnabled()
           ? " Demo local logins are enabled in this environment only."
           : " Use Supabase Auth logins created above."}

@@ -1656,6 +1656,145 @@ export async function completeDelivery(payload: {
   }).catch(console.warn);
 }
 
+/** Warehouse Manager: upload release photo → order Going for delivery (Out for delivery). */
+export async function warehouseReleaseOrder(payload: {
+  orderId: string;
+  companyId: string;
+  photoDataUrl: string;
+  releasedByName: string;
+  notes?: string | undefined;
+}) {
+  await requireAnyPermission(["logistics.deliver", "logistics.dispatch", "admin.manage"]);
+  if (!payload.photoDataUrl?.trim()) {
+    throw new Error("Upload a warehouse release photo before marking Going for delivery.");
+  }
+
+  const { data: existing } = await supabase
+    .from("deliveries")
+    .select("id, status")
+    .eq("order_id", payload.orderId)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  const remarks = [
+    `Warehouse release by ${payload.releasedByName}`,
+    payload.notes?.trim() || null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  if (existing?.id) {
+    const { error } = await supabase
+      .from("deliveries")
+      .update({
+        status: "Out for delivery",
+        photos: [payload.photoDataUrl],
+        driver_name: payload.releasedByName,
+        vehicle_number: "Warehouse release",
+        remarks,
+        started_at: new Date().toISOString(),
+      })
+      .eq("id", existing.id);
+    if (error) throw error;
+  } else {
+    const { error } = await supabase.from("deliveries").insert({
+      company_id: payload.companyId,
+      order_id: payload.orderId,
+      transport_mode: "Logistics / Assigned Vehicle",
+      vehicle_number: "Warehouse release",
+      driver_name: payload.releasedByName,
+      status: "Out for delivery",
+      photos: [payload.photoDataUrl],
+      remarks,
+      started_at: new Date().toISOString(),
+    });
+    if (error) throw error;
+  }
+
+  const { error: orderErr } = await supabase
+    .from("orders")
+    .update({
+      status: "Out for delivery",
+      assigned_driver: payload.releasedByName,
+      assigned_vehicle: "Warehouse release",
+    })
+    .eq("id", payload.orderId);
+  if (orderErr) throw orderErr;
+
+  await logAudit({
+    userName: payload.releasedByName,
+    companyId: payload.companyId,
+    module: "warehouse",
+    action: "order_released",
+    recordId: payload.orderId,
+    description: `${payload.releasedByName} released Order #${payload.orderId} for delivery (warehouse photo)`,
+  });
+
+  createNotification({
+    title: "Going for delivery",
+    message: `Order #${payload.orderId} was released from the warehouse by ${payload.releasedByName}.`,
+    type: "dispatch",
+    company_id: payload.companyId,
+    reference_type: "order",
+    reference_id: payload.orderId,
+  }).catch(console.warn);
+}
+
+export type FulfillmentStatus =
+  | "Delivered"
+  | "Partially Delivered"
+  | "Incomplete"
+  | "Failed Delivery"
+  | "Out for delivery";
+
+/** Supervisor: update fulfillment outcome without vehicle / driver logistics. */
+export async function updateOrderFulfillmentStatus(payload: {
+  orderId: string;
+  companyId: string;
+  status: FulfillmentStatus;
+  notes?: string | undefined;
+  updatedByName: string;
+}) {
+  await requireAnyPermission(["orders.approve", "orders.edit", "admin.manage", "logistics.view"]);
+
+  const { error } = await supabase
+    .from("orders")
+    .update({ status: payload.status })
+    .eq("id", payload.orderId);
+  if (error) throw error;
+
+  const deliveryStatus =
+    payload.status === "Failed Delivery"
+      ? "Failed"
+      : payload.status === "Incomplete"
+        ? "Failed"
+        : payload.status === "Out for delivery"
+          ? "Out for delivery"
+          : payload.status;
+
+  await supabase
+    .from("deliveries")
+    .update({
+      status: deliveryStatus,
+      remarks: payload.notes?.trim() || undefined,
+      completed_at:
+        payload.status === "Out for delivery" ? null : new Date().toISOString(),
+    })
+    .eq("order_id", payload.orderId);
+
+  await logAudit({
+    userName: payload.updatedByName,
+    companyId: payload.companyId,
+    module: "orders",
+    action: "fulfillment_status",
+    recordId: payload.orderId,
+    description: `${payload.updatedByName} set Order #${payload.orderId} to ${payload.status}${
+      payload.notes ? ` (${payload.notes})` : ""
+    }`,
+  });
+}
+
 // ----------------------------------------------------------------------------
 // GENERAL WORK / TASKS SERVICE
 // ----------------------------------------------------------------------------

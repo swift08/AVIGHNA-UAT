@@ -105,7 +105,7 @@ export const navigation = [
       { name: "Inventory", url: "/inventory", icon: Package, perm: "inventory.view" },
       { name: "Purchases", url: "/purchases", icon: FileText, perm: "purchases.view" },
       { name: "Suppliers", url: "/suppliers", icon: Factory, perm: "suppliers.view" },
-      { name: "Logistics", url: "/logistics", icon: Truck, perm: "logistics.view" },
+      { name: "Warehouse", url: "/logistics", icon: Truck, perm: "logistics.view" },
     ],
   },
   {
@@ -141,7 +141,7 @@ export const supervisorNavigation = [
       { name: "Suppliers", url: "/suppliers", icon: Factory, perm: "suppliers.view" },
       { name: "Inventory", url: "/inventory", icon: Package, perm: "inventory.view" },
       { name: "Customers", url: "/customers", icon: Building2, perm: "customers.view" },
-      { name: "Logistics", url: "/logistics", icon: Truck, perm: "logistics.view" },
+      { name: "Warehouse", url: "/logistics", icon: Truck, perm: "logistics.view" },
     ],
   },
   {
@@ -778,7 +778,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
                   className={`mobile-bottom-nav-item ${path === "/logistics" ? "active" : ""}`}
                 >
                   <Truck className="size-4" />
-                  <span>Logistics</span>
+                  <span>Warehouse</span>
                 </Link>
               )}
               {currentUser.role === "sales" && hasPermission("customers.view") && (

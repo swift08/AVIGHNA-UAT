@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { rolesCreatorCanAssign } from "@/lib/auth-service";
+import { ROLE_NAMES, rolesCreatorCanAssign } from "@/lib/auth-service";
 import { scopeForDriver } from "@/lib/driver-scope";
 
-describe("driver logins", () => {
-  it("lets owner and supervisor assign fixed staff roles (accounts merged away)", () => {
+describe("warehouse / staff roles", () => {
+  it("lets owner and supervisor assign Warehouse Manager (logistics id)", () => {
+    expect(ROLE_NAMES.logistics).toBe("Warehouse Manager");
     expect(rolesCreatorCanAssign("accounts")).toEqual([]);
     expect(rolesCreatorCanAssign("supervisor")).toEqual(
       expect.arrayContaining(["sales", "logistics", "supervisor"]),
@@ -16,7 +17,7 @@ describe("driver logins", () => {
     expect(rolesCreatorCanAssign("super_admin")).not.toContain("accounts");
   });
 
-  it("hides another driver's orders and collected revenue", () => {
+  it("Warehouse Manager sees all company orders (no driver name filter)", () => {
     const scoped = scopeForDriver(
       { role: "logistics", name: "Suresh Driver" },
       {
@@ -48,13 +49,8 @@ describe("driver logins", () => {
       },
     );
 
-    expect(scoped.orders?.map((order) => order.id)).toEqual(["ORD-2"]);
-    expect(scoped.invoices?.map((invoice) => invoice.id)).toEqual(["INV-2"]);
-    expect(scoped.payments?.map((payment) => payment.invoice_id)).toEqual(["INV-2"]);
-    expect(scoped.products?.map((p) => p.id)).toEqual(["P-1"]);
-    expect(scoped.purchaseOrders).toEqual([
-      { id: "GI/PO/55/26-27", product_name: "Malto Dextrin Powder" },
-    ]);
+    expect(scoped.orders?.map((order) => order.id)).toEqual(["ORD-1", "ORD-2"]);
+    expect(scoped.invoices?.map((invoice) => invoice.id)).toEqual(["INV-1", "INV-2"]);
+    expect(scoped.payments?.map((payment) => payment.invoice_id)).toEqual(["INV-1", "INV-2"]);
   });
 });
-

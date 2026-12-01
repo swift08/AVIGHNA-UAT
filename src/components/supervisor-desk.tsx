@@ -79,8 +79,8 @@ const DESK_META: Record<
     tasksTo: "/orders",
   },
   logistics: {
-    eyebrow: "Logistics desk",
-    subtitle: "Your trips and deliveries for today.",
+    eyebrow: "Warehouse desk",
+    subtitle: "Release orders with a photo — Going for delivery.",
     tasksTo: "/logistics",
   },
 };
@@ -627,7 +627,7 @@ export function SupervisorDesk({
         ? [
             {
               id: "stage",
-              title: "Pick up ready loads",
+              title: "Ready for warehouse",
               detail:
                 pendingDispatchCount === 0
                   ? "0 ready"
@@ -637,24 +637,17 @@ export function SupervisorDesk({
             },
             {
               id: "dispatch",
-              title: "Mark Order Dispatched",
+              title: "Release with photo",
               detail:
                 outForDeliveryCount === 0
-                  ? "Then deliver on the road"
-                  : `${outForDeliveryCount} on road`,
-              done: outForDeliveryCount === 0,
-              to: "/logistics",
-            },
-            {
-              id: "pod",
-              title: "Confirm delivery / POD",
-              detail: "After dispatch — mark complete or failed",
+                  ? "Mark Going for delivery"
+                  : `${outForDeliveryCount} going out`,
               done: outForDeliveryCount === 0,
               to: "/logistics",
             },
             {
               id: "orders",
-              title: "Check open orders",
+              title: "Open orders",
               detail: activeOrdersCount === 0 ? "0 open" : `${activeOrdersCount} open`,
               done: activeOrdersCount === 0,
               to: "/orders",
