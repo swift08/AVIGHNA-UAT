@@ -497,7 +497,7 @@ export function TeamLogins() {
             required
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="Suresh Driver"
+            placeholder="Warehouse Manager name"
           />
         </label>
         <label className="drawer-field">
@@ -507,7 +507,7 @@ export function TeamLogins() {
             type="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            placeholder="suresh.driver@avighna.com"
+            placeholder="warehouse@avighna.com"
           />
         </label>
         <label className="drawer-field">

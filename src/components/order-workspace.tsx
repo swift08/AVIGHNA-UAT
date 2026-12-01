@@ -34,17 +34,13 @@ import {
   fetchProducts,
   fetchCustomers,
   fetchPurchaseOrders,
-  fetchVehicles,
-  assignOrderVehicle,
   deleteOrder,
   parsePurchaseReference,
   type DBOrder,
   type DBProduct,
   type DBCustomer,
   type DBPurchaseOrder,
-  type DBVehicle,
 } from "@/lib/erp-service";
-import { listStaffLogins } from "@/lib/login-admin";
 
 /** Resolve who owns/created an order from notes, owner, or assigned_to. */
 export function getOrderManager(order: Order | DBOrder | null | undefined): string {
@@ -96,69 +92,11 @@ export function OrderDetail({
   const [actionLoading, setActionLoading] = useState(false);
   const [managerOpen, setManagerOpen] = useState(false);
 
-  // Transport and Vehicle Assignment state
-  const [assignVehicleMode, setAssignVehicleMode] = useState(false);
-  const [selectedTransportMode, setSelectedTransportMode] = useState<
-    "Manufacturer Vehicle" | "Logistics / Assigned Vehicle"
-  >("Logistics / Assigned Vehicle");
-  const [assignPlateNumber, setAssignPlateNumber] = useState("");
-  const [assignDriverName, setAssignDriverName] = useState("");
-  const [assignDriverPhone, setAssignDriverPhone] = useState("");
-  const [vehiclesList, setVehiclesList] = useState<DBVehicle[]>([]);
-  const [driverChoices, setDriverChoices] = useState<{ name: string; phone: string }[]>([]);
-  const [assignLoading, setAssignLoading] = useState(false);
-  const [assignError, setAssignError] = useState<string | null>(null);
-
   useEffect(() => {
-    listStaffLogins()
-      .then((res) => {
-        if (!res.ok) return;
-        setDriverChoices(
-          res.users
-            .filter((user) => user.role === "logistics" && user.status === "Active")
-            .map((user) => ({ name: user.name, phone: user.phone })),
-        );
-      })
-      .catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    if (order) {
-      setManagerOpen(false);
-      const mode =
-        "transport_mode" in order && order.transport_mode === "Manufacturer Vehicle"
-          ? "Manufacturer Vehicle"
-          : "Logistics / Assigned Vehicle";
-      setSelectedTransportMode(mode);
-      setAssignPlateNumber(
-        "assigned_vehicle" in order &&
-          order.assigned_vehicle &&
-          order.assigned_vehicle !== "Manufacturer Arranged"
-          ? order.assigned_vehicle
-          : "",
-      );
-      setAssignDriverName(
-        "assigned_driver" in order && order.assigned_driver ? order.assigned_driver : "",
-      );
-      setAssignDriverPhone(
-        "assigned_driver_phone" in order && order.assigned_driver_phone
-          ? order.assigned_driver_phone
-          : "",
-      );
-      fetchVehicles().then(setVehiclesList);
-    }
-  }, [order]);
-
-  // Vehicle / driver assignment removed — Warehouse Manager releases with a photo.
-  useEffect(() => {
-    if (!order) setAssignVehicleMode(false);
+    if (order) setManagerOpen(false);
   }, [order]);
 
   const isSuperAdmin = currentUser?.role === "super_admin" || hasPermission("*");
-  const isSupervisor =
-    currentUser?.role === "supervisor" ||
-    Boolean(currentUser?.roleName?.toLowerCase().includes("supervisor"));
-  const isSales = currentUser?.role === "sales";
   const orderNotes =
     order && "notes" in order && typeof order.notes === "string" ? order.notes : "";
   const isPriceOverride = Boolean(
@@ -168,23 +106,6 @@ export function OrderDetail({
   const canInvoice = hasPermission("invoices.generate");
 
   if (!order) return null;
-
-  const isManufacturerTransport =
-    ("transport_mode" in order && order.transport_mode === "Manufacturer Vehicle") ||
-    ("assigned_vehicle" in order && order.assigned_vehicle === "Manufacturer Arranged");
-  const hasFleetVehicle = Boolean(
-    "assigned_vehicle" in order &&
-      order.assigned_vehicle &&
-      order.assigned_vehicle !== "Manufacturer Arranged",
-  );
-  // Supervisor fills the gap when sales skipped vehicle; sales can assign anytime.
-  const needsVehicleAssignment = !isManufacturerTransport && !hasFleetVehicle;
-  const canAssignVehicle =
-    !isSuperAdmin &&
-    ((isSales && hasPermission("orders.create")) ||
-      (isSupervisor &&
-        needsVehicleAssignment &&
-        (hasPermission("orders.approve") || hasPermission("orders.edit") || hasPermission("orders.create"))));
 
   const orderCompany = "company" in order ? order.company : order.company_id;
   const orderAmount = "amount" in order ? order.amount : order.total_amount;
@@ -275,43 +196,6 @@ export function OrderDetail({
       onClose();
     } finally {
       setActionLoading(false);
-    }
-  };
-
-  const handleSaveTransport = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (
-      selectedTransportMode === "Logistics / Assigned Vehicle" &&
-      (!assignPlateNumber.trim() || !assignDriverName.trim())
-    ) {
-      setAssignError("Select a company vehicle and a Logistics / Driver login.");
-      return;
-    }
-    setAssignLoading(true);
-    setAssignError(null);
-    try {
-      await assignOrderVehicle(order.id, {
-        transportMode: selectedTransportMode,
-        vehicleNumber:
-          selectedTransportMode === "Manufacturer Vehicle" ? undefined : assignPlateNumber,
-        driverName: assignDriverName,
-        driverPhone: assignDriverPhone,
-        assignedByName: currentUser?.name || "Staff",
-        assignedByRole: currentUser?.role || "sales",
-      });
-      order.transport_mode = selectedTransportMode;
-      order.assigned_vehicle =
-        selectedTransportMode === "Manufacturer Vehicle"
-          ? "Manufacturer Arranged"
-          : assignPlateNumber;
-      order.assigned_driver = assignDriverName;
-      order.assigned_driver_phone = assignDriverPhone;
-      setAssignVehicleMode(false);
-      if (onUpdate) onUpdate();
-    } catch (err: unknown) {
-      setAssignError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setAssignLoading(false);
     }
   };
 
@@ -767,210 +651,6 @@ export function OrderDetail({
         </SheetContent>
       </Sheet>
 
-      {/* VEHICLE / TRANSPORT ASSIGNMENT MODAL/SHEET */}
-      <Sheet open={assignVehicleMode} onOpenChange={setAssignVehicleMode}>
-        <SheetContent className="w-full sm:max-w-md overflow-y-auto">
-          <SheetHeader>
-            <SheetTitle className="flex items-center gap-2">
-              <Truck className="size-5 text-primary" />
-              Assign Transport / Vehicle
-            </SheetTitle>
-            <SheetDescription>
-              Select fulfillment transport path for Order #{order.id}
-            </SheetDescription>
-          </SheetHeader>
-
-          <div className="mt-6 space-y-5 text-xs">
-            {assignError && (
-              <div className="p-3 bg-destructive/10 text-destructive rounded-lg border border-destructive/20 text-xs">
-                {assignError}
-              </div>
-            )}
-
-            {/* Path 1 vs Path 2 Selection */}
-            <div className="space-y-2">
-              <label className="text-xs font-semibold text-foreground">Transport Path</label>
-              <div className="grid grid-cols-1 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedTransportMode("Manufacturer Vehicle");
-                    setAssignPlateNumber("");
-                  }}
-                  className={`flex flex-col text-left p-3 rounded-lg border transition-all cursor-pointer ${
-                    selectedTransportMode === "Manufacturer Vehicle"
-                      ? "border-primary bg-primary/5 ring-1 ring-primary"
-                      : "border-border bg-card hover:bg-muted/50"
-                  }`}
-                >
-                  <span className="font-semibold text-foreground flex items-center justify-between">
-                    1. Manufacturer Vehicle
-                    {selectedTransportMode === "Manufacturer Vehicle" && (
-                      <span className="size-2 rounded-full bg-primary" />
-                    )}
-                  </span>
-                  <span className="text-[11px] text-muted-foreground mt-1">
-                    Manufacturer sends its own vehicle to collect the order. No company logistics
-                    vehicle is required.
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setSelectedTransportMode("Logistics / Assigned Vehicle")}
-                  className={`flex flex-col text-left p-3 rounded-lg border transition-all cursor-pointer ${
-                    selectedTransportMode === "Logistics / Assigned Vehicle"
-                      ? "border-primary bg-primary/5 ring-1 ring-primary"
-                      : "border-border bg-card hover:bg-muted/50"
-                  }`}
-                >
-                  <span className="font-semibold text-foreground flex items-center justify-between">
-                    2. Logistics / Assigned Vehicle
-                    {selectedTransportMode === "Logistics / Assigned Vehicle" && (
-                      <span className="size-2 rounded-full bg-primary" />
-                    )}
-                  </span>
-                  <span className="text-[11px] text-muted-foreground mt-1">
-                    Company vehicle + driver must be arranged for delivery from godown.
-                  </span>
-                </button>
-              </div>
-            </div>
-
-            {selectedTransportMode === "Manufacturer Vehicle" ? (
-              <div className="space-y-4 rounded-lg border border-blue-500/20 bg-blue-500/5 p-3.5">
-                <p className="text-[11px] text-muted-foreground">
-                  Order will be tracked as <strong>Manufacturer-Arranged Transport</strong>.
-                </p>
-                <div>
-                  <label className="text-[11px] font-medium text-foreground block mb-1">
-                    Manufacturer Driver / Rep Name (Optional)
-                  </label>
-                  <input
-                    className="w-full text-xs rounded-md border border-border bg-background px-3 py-1.5"
-                    placeholder="e.g. Ramesh (Driver)"
-                    value={assignDriverName}
-                    onChange={(e) => setAssignDriverName(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] font-medium text-foreground block mb-1">
-                    Driver / Rep Phone (Optional)
-                  </label>
-                  <input
-                    className="w-full text-xs rounded-md border border-border bg-background px-3 py-1.5"
-                    placeholder="e.g. 9876543210"
-                    value={assignDriverPhone}
-                    onChange={(e) => setAssignDriverPhone(e.target.value)}
-                  />
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-4 rounded-lg border border-border bg-card p-3.5">
-                <div>
-                  <label className="text-[11px] font-semibold text-foreground block mb-1">
-                    Select Company Vehicle *
-                  </label>
-                  <select
-                    className="w-full text-xs rounded-md border border-border bg-background px-3 py-2 text-foreground"
-                    value={assignPlateNumber}
-                    onChange={(e) => setAssignPlateNumber(e.target.value)}
-                  >
-                    <option value="">-- Choose Company Vehicle --</option>
-                    {vehiclesList.map((v) => {
-                      const unavailable =
-                        v.status === "Dispatched / On Delivery" ||
-                        v.status === "Assigned / Booked";
-                      return (
-                        <option key={v.id} value={v.plate_number} disabled={unavailable}>
-                          {v.plate_number} ({v.make_model}) — [{v.status}]
-                          {unavailable ? " ⚠️ UNAVAILABLE" : ""}
-                        </option>
-                      );
-                    })}
-                  </select>
-                  <p className="text-[10px] text-muted-foreground mt-1">
-                    Vehicles that are <strong>Assigned / Booked</strong> or{" "}
-                    <strong>Dispatched / On Delivery</strong> cannot be assigned to another order.
-                  </p>
-                </div>
-
-                <div>
-                  <label className="text-[11px] font-semibold text-foreground block mb-1">
-                    Logistics / Driver login *
-                  </label>
-                  <select
-                    className="w-full text-xs rounded-md border border-border bg-background px-3 py-2 text-foreground"
-                    value={
-                      driverChoices.some((d) => d.name === assignDriverName) ? assignDriverName : ""
-                    }
-                    onChange={(e) => {
-                      const value = e.target.value;
-                      setAssignDriverName(value);
-                      const match = driverChoices.find((d) => d.name === value);
-                      setAssignDriverPhone(match?.phone || "");
-                    }}
-                    required
-                  >
-                    <option value="">-- Select driver --</option>
-                    {driverChoices.length === 0 ? (
-                      <option value="" disabled>
-                        No Active Logistics / Driver logins — create one in Team logins
-                      </option>
-                    ) : (
-                      driverChoices.map((driver) => (
-                        <option key={driver.name} value={driver.name}>
-                          {driver.name}
-                          {driver.phone ? ` · ${driver.phone}` : ""}
-                        </option>
-                      ))
-                    )}
-                  </select>
-                  <p className="text-[10px] text-muted-foreground mt-1">
-                    Pick an Active Logistics / Driver account. The order shows on that login’s desk.
-                  </p>
-                </div>
-
-                <div>
-                  <label className="text-[11px] font-medium text-foreground block mb-1">
-                    Driver Contact Phone
-                  </label>
-                  <input
-                    className="w-full text-xs rounded-md border border-border bg-background px-3 py-1.5"
-                    placeholder="Filled from the driver login"
-                    value={assignDriverPhone}
-                    onChange={(e) => setAssignDriverPhone(e.target.value)}
-                    readOnly={driverChoices.some((d) => d.name === assignDriverName)}
-                  />
-                </div>
-              </div>
-            )}
-
-            <div className="flex justify-end gap-2 pt-4 border-t border-border">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setAssignVehicleMode(false)}
-                disabled={assignLoading}
-              >
-                Cancel
-              </Button>
-              <Button
-                size="sm"
-                className="font-semibold"
-                disabled={
-                  assignLoading ||
-                  (selectedTransportMode === "Logistics / Assigned Vehicle" &&
-                    (!assignPlateNumber || !assignDriverName))
-                }
-                onClick={handleSaveTransport}
-              >
-                {assignLoading ? "Saving..." : "Save Assignment"}
-              </Button>
-            </div>
-          </div>
-        </SheetContent>
-      </Sheet>
     </>
   );
 }
@@ -1045,28 +725,12 @@ export function OrderTable({
   const [purchaseRefMode, setPurchaseRefMode] = useState<"select" | "manual">("select");
   const [salesOrderMore, setSalesOrderMore] = useState(false);
 
-  // Transport and vehicle state for creation
+  // Fulfillment path on create (warehouse release vs other means)
   const [createTransportMode, setCreateTransportMode] = useState<
     "Manufacturer Vehicle" | "Logistics / Assigned Vehicle"
   >("Logistics / Assigned Vehicle");
-  const [createVehiclePlate, setCreateVehiclePlate] = useState("");
   const [createDriverName, setCreateDriverName] = useState("");
   const [createDriverPhone, setCreateDriverPhone] = useState("");
-  const [vehiclesList, setVehiclesList] = useState<DBVehicle[]>([]);
-  const [driverChoices, setDriverChoices] = useState<{ name: string; phone: string }[]>([]);
-
-  useEffect(() => {
-    listStaffLogins()
-      .then((res) => {
-        if (!res.ok) return;
-        setDriverChoices(
-          res.users
-            .filter((user) => user.role === "logistics" && user.status === "Active")
-            .map((user) => ({ name: user.name, phone: user.phone })),
-        );
-      })
-      .catch(() => {});
-  }, []);
 
   useEffect(() => {
     // Detect customer prefill from query params, sessionStorage, or props
@@ -1144,7 +808,6 @@ export function OrderTable({
           }
         },
       );
-      fetchVehicles().then(setVehiclesList);
       fetchPurchaseOrders(companyId as "asian" | "avighna" | "ganesh" | "atharva" | "all").then(
         setPurchaseOrdersList,
       );
@@ -1291,10 +954,7 @@ export function OrderTable({
     if (combinedNotes) createPayload.notes = combinedNotes;
 
     if (createTransportMode === "Manufacturer Vehicle") {
-      if (createDriverName) createPayload.assignedDriver = createDriverName;
-      if (createDriverPhone) createPayload.assignedDriverPhone = createDriverPhone;
-    } else {
-      if (createVehiclePlate) createPayload.assignedVehicle = createVehiclePlate;
+      createPayload.assignedVehicle = "Manufacturer Arranged";
       if (createDriverName) createPayload.assignedDriver = createDriverName;
       if (createDriverPhone) createPayload.assignedDriverPhone = createDriverPhone;
     }
@@ -1331,25 +991,11 @@ export function OrderTable({
     setPurchaseReference("");
     setPurchaseRefMode("select");
     setCreateTransportMode("Logistics / Assigned Vehicle");
-    setCreateVehiclePlate("");
     setCreateDriverName("");
     setCreateDriverPhone("");
   };
 
   const renderStatus = (o: Order | DBOrder) => {
-    const manufacturer =
-      ("transport_mode" in o && o.transport_mode === "Manufacturer Vehicle") ||
-      ("assigned_vehicle" in o && o.assigned_vehicle === "Manufacturer Arranged");
-    const fleet =
-      "assigned_vehicle" in o &&
-      o.assigned_vehicle &&
-      o.assigned_vehicle !== "Manufacturer Arranged";
-    const needsVehicle =
-      !manufacturer &&
-      !fleet &&
-      (currentUser?.role === "supervisor" ||
-        Boolean(currentUser?.roleName?.toLowerCase().includes("supervisor")) ||
-        currentUser?.role === "sales");
     const needsSaApproval = Boolean(
       "notes" in o &&
         typeof o.notes === "string" &&
@@ -1376,32 +1022,13 @@ export function OrderTable({
             Super Admin Approval
           </span>
         ) : null}
-        {needsVehicle ? (
-          <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-400">
-            Needs vehicle
-          </span>
-        ) : null}
       </div>
     );
   };
 
   const renderRowActions = (o: Order | DBOrder) => {
-    const manufacturer =
-      ("transport_mode" in o && o.transport_mode === "Manufacturer Vehicle") ||
-      ("assigned_vehicle" in o && o.assigned_vehicle === "Manufacturer Arranged");
-    const fleet =
-      "assigned_vehicle" in o &&
-      o.assigned_vehicle &&
-      o.assigned_vehicle !== "Manufacturer Arranged";
-    const canAssign =
-      (currentUser?.role === "supervisor" ||
-        Boolean(currentUser?.roleName?.toLowerCase().includes("supervisor"))) &&
-      !manufacturer &&
-      !fleet;
-
     return (
       <div className="flex items-center gap-2 justify-end shrink-0">
-        {null}
         {currentUser?.role === "super_admin" ? (
           <Button
             variant="ghost"
@@ -1841,10 +1468,11 @@ export function OrderTable({
               <div>
                 <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
                   <Truck className="size-3.5 text-primary" />
-                  Fulfillment & Transport Mode
+                  Fulfillment
                 </span>
                 <p className="text-[11px] text-muted-foreground mt-0.5">
-                  Choose whether company vehicle delivers or other transport means are used.
+                  Warehouse Manager releases ready orders with a photo (Going for delivery). No
+                  vehicle or driver assignment on create.
                 </p>
               </div>
 
@@ -1858,9 +1486,9 @@ export function OrderTable({
                       : "border-border bg-background hover:bg-muted/40"
                   }`}
                 >
-                  <p className="font-semibold text-foreground text-[11px]">1. Company Vehicle</p>
+                  <p className="font-semibold text-foreground text-[11px]">1. Warehouse release</p>
                   <p className="text-[10px] text-muted-foreground mt-0.5 leading-tight">
-                    Assign company vehicle & driver from godown.
+                    Godown release with photo after invoice.
                   </p>
                 </button>
 
@@ -1868,7 +1496,8 @@ export function OrderTable({
                   type="button"
                   onClick={() => {
                     setCreateTransportMode("Manufacturer Vehicle");
-                    setCreateVehiclePlate("");
+                    setCreateDriverName("");
+                    setCreateDriverPhone("");
                   }}
                   className={`text-left p-2.5 rounded-md border text-xs cursor-pointer transition-all ${
                     createTransportMode === "Manufacturer Vehicle"
@@ -1878,7 +1507,7 @@ export function OrderTable({
                 >
                   <p className="font-semibold text-foreground text-[11px]">2. Other Means</p>
                   <p className="text-[10px] text-muted-foreground mt-0.5 leading-tight">
-                    Direct collection or third-party transport. No company vehicle.
+                    Direct collection or third-party transport.
                   </p>
                 </button>
               </div>
@@ -1915,76 +1544,9 @@ export function OrderTable({
                   </div>
                 </div>
               ) : (
-                <div className="space-y-2.5 rounded border border-border bg-muted/20 p-2.5">
-                  <div>
-                    <label className="text-[11px] font-semibold text-foreground block mb-1">
-                      Company Vehicle (Optional - Supervisor/Admin can assign later)
-                    </label>
-                    <select
-                      className="w-full text-xs rounded border border-border bg-background px-2.5 py-1.5 text-foreground"
-                      value={createVehiclePlate}
-                      onChange={(e) => setCreateVehiclePlate(e.target.value)}
-                    >
-                      <option value="">-- Assign Vehicle Later (Supervisor / Admin) --</option>
-                      {vehiclesList.map((v) => {
-                        const unavailable =
-                          v.status === "Dispatched / On Delivery" ||
-                          v.status === "Assigned / Booked";
-                        return (
-                          <option key={v.id} value={v.plate_number} disabled={unavailable}>
-                            {v.plate_number} ({v.make_model}) — [{v.status}]
-                            {unavailable ? " ⚠️ UNAVAILABLE" : ""}
-                          </option>
-                        );
-                      })}
-                    </select>
-                    <p className="text-[10px] text-muted-foreground mt-0.5">
-                      Vehicles that are <strong>Assigned / Booked</strong> or{" "}
-                      <strong>Dispatched / On Delivery</strong> cannot be assigned.
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="text-[10px] font-medium text-foreground block mb-0.5">
-                        Logistics / Driver (Optional)
-                      </label>
-                      <select
-                        className="w-full text-xs rounded border border-border bg-background px-2.5 py-1.5 text-foreground"
-                        value={
-                          driverChoices.some((d) => d.name === createDriverName)
-                            ? createDriverName
-                            : ""
-                        }
-                        onChange={(e) => {
-                          const value = e.target.value;
-                          setCreateDriverName(value);
-                          const match = driverChoices.find((d) => d.name === value);
-                          setCreateDriverPhone(match?.phone || "");
-                        }}
-                      >
-                        <option value="">-- Select later --</option>
-                        {driverChoices.map((driver) => (
-                          <option key={driver.name} value={driver.name}>
-                            {driver.name}
-                            {driver.phone ? ` · ${driver.phone}` : ""}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="text-[10px] font-medium text-foreground block mb-0.5">
-                        Driver Phone
-                      </label>
-                      <input
-                        className="w-full text-xs rounded border border-border bg-background px-2.5 py-1"
-                        placeholder="From driver login"
-                        value={createDriverPhone}
-                        onChange={(e) => setCreateDriverPhone(e.target.value)}
-                        readOnly={driverChoices.some((d) => d.name === createDriverName)}
-                      />
-                    </div>
-                  </div>
+                <div className="rounded border border-border bg-muted/20 p-2.5 text-[11px] text-muted-foreground">
+                  After invoice, Warehouse Manager opens <strong>Warehouse</strong>, selects this
+                  order, uploads a photo, and marks <strong>Going for delivery</strong>.
                 </div>
               )}
             </div>

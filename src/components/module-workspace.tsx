@@ -705,13 +705,6 @@ export function ModuleWorkspace({
   const [warehouseSaving, setWarehouseSaving] = useState(false);
   const [warehousePhotoError, setWarehousePhotoError] = useState("");
 
-  // Warehouse Manager release (photo → Going for delivery)
-  const [warehouseOrder, setWarehouseOrder] = useState<DBOrder | null>(null);
-  const [warehousePhoto, setWarehousePhoto] = useState<string | null>(null);
-  const [warehouseNotes, setWarehouseNotes] = useState("");
-  const [warehouseSaving, setWarehouseSaving] = useState(false);
-  const [warehousePhotoError, setWarehousePhotoError] = useState("");
-
   // Legacy POD modal state
   const [podModal, setPodModal] = useState(false);
   const [selectedDeliveryForPod, setSelectedDeliveryForPod] = useState<DBDelivery | null>(null);
@@ -945,11 +938,11 @@ export function ModuleWorkspace({
     inventory: "Inventory intelligence",
     purchases: "Purchases",
     logistics:
-      isSuperAdmin || isSupervisor
-        ? "Out for delivery"
-        : currentUser?.role === "logistics"
-          ? "My deliveries"
-          : "Dispatch control",
+      currentUser?.role === "logistics"
+        ? "Warehouse desk"
+        : isSuperAdmin || isSupervisor
+          ? "Warehouse & fulfillment"
+          : "Warehouse",
     accounts: isSalesCollector ? "Payments due" : "Accounts",
     credit: "Credit control",
     analytics: isSupervisor
@@ -976,11 +969,11 @@ export function ModuleWorkspace({
     inventory: "Know what’s on hand. Stay ahead of what’s next.",
     purchases: "From supplier to stock, without the guesswork.",
     logistics:
-      isSuperAdmin || isSupervisor
-        ? "Who is out for delivery, and where the trip is going — view only."
-        : currentUser?.role === "logistics"
-          ? "Assigned trips, destinations, and proof of delivery."
-          : "Keep your deliveries moving.",
+      currentUser?.role === "logistics"
+        ? "Release ready orders with a photo — Going for delivery."
+        : isSuperAdmin || isSupervisor
+          ? "Warehouse releases and delivery status (Delivered, Partial, Incomplete, Failed)."
+          : "Warehouse release and delivery tracking.",
     accounts: isSalesCollector
       ? "See outstanding invoices, collect payments in the field, and track receipts."
       : "Receivables and Payables in one place. Raise invoices, collect customer payments, and record supplier payments. PDFs live in Documents.",
@@ -7288,7 +7281,7 @@ export function ModuleWorkspace({
             <div className="kpi">
               <p className="text-xs text-muted-foreground uppercase font-semibold">FLEET TRUCKS</p>
               <p className="kpi-value">{dbVehicles.length}</p>
-              <span className="trend">Allotted on Order desk</span>
+              <span className="trend">Optional — warehouse uses photo release</span>
             </div>
             <div className="kpi">
               <p className="text-xs text-muted-foreground uppercase font-semibold">AUDIT ENTRIES</p>
