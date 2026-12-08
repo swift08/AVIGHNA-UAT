@@ -8,6 +8,8 @@ import {
   Package,
   Plus,
   Truck,
+  Upload,
+  Loader2,
   XCircle,
   Trash2,
 } from "lucide-react";
@@ -26,6 +28,10 @@ import { companies, money as moneyFormat, type Order } from "@/lib/workspace-dat
 import { ROLE_NAMES, SYSTEM_USERS, type UserProfile } from "@/lib/auth-service";
 import { useWorkspace } from "./workspace-provider";
 import { PRESET_UNITS } from "./module-workspace";
+import {
+  readCustomerPoFromFile,
+  type CustomerPoReadResult,
+} from "./customer-po-extract-review";
 import {
   createOrder,
   approveOrder,
@@ -684,6 +690,7 @@ export function OrderTable({
   initialCompanyId,
   initialNotes,
   openCreateOnMount,
+  customerPoFirst = false,
 }: {
   rows: (Order | DBOrder)[];
   compact?: boolean | undefined;
@@ -692,6 +699,7 @@ export function OrderTable({
   initialCompanyId?: string | undefined;
   initialNotes?: string | undefined;
   openCreateOnMount?: boolean | undefined;
+  customerPoFirst?: boolean | undefined;
 }) {
   const { hasPermission, currentUser, company } = useWorkspace();
   const canViewAmounts = hasPermission("finance.view_amounts");
@@ -724,6 +732,11 @@ export function OrderTable({
   const [purchaseReference, setPurchaseReference] = useState("");
   const [purchaseRefMode, setPurchaseRefMode] = useState<"select" | "manual">("select");
   const [salesOrderMore, setSalesOrderMore] = useState(false);
+  const [poOcrBusy, setPoOcrBusy] = useState(false);
+  const [poOcrFileName, setPoOcrFileName] = useState("");
+  const [poOcrWarning, setPoOcrWarning] = useState("");
+  const [poOcrDetails, setPoOcrDetails] = useState<CustomerPoReadResult | null>(null);
+  const [poOcrApplied, setPoOcrApplied] = useState(false);
 
   // Fulfillment path on create (warehouse release vs other means)
   const [createTransportMode, setCreateTransportMode] = useState<
@@ -821,6 +834,95 @@ export function OrderTable({
       product.company_id === companyId ||
       product.company_id === "all",
   );
+  const parseMoney = (value?: string) => Number((value || "").replace(/[^\d.]/g, "")) || 0;
+  const poTaxableAmount = parseMoney(poOcrDetails?.lineAmount);
+  const poGstAmount = parseMoney(poOcrDetails?.poGstAmount);
+  const poTotalAmount =
+    poOcrDetails?.poNetAmount ||
+    (poTaxableAmount + poGstAmount > 0
+      ? (poTaxableAmount + poGstAmount).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+      : "");
+
+  const handleCustomerPoUpload = async (file: File) => {
+    setPoOcrBusy(true);
+    setPoOcrFileName(file.name);
+    setPoOcrWarning("");
+    setPoOcrDetails(null);
+    try {
+      const [products, customers] = await Promise.all([
+        fetchProducts("all"),
+        fetchCustomers(companyId as "asian" | "avighna" | "ganesh" | "atharva" | "all"),
+      ]);
+      setProductsList(products);
+      setCustomersList(customers);
+      const companyProducts = products.filter(
+        (product) => product.company_id === companyId || product.company_id === "all",
+      );
+      const extracted = await readCustomerPoFromFile({
+        file,
+        actorRole: currentUser?.role,
+        companyId,
+        products: companyProducts,
+        customers,
+      });
+      setPoOcrDetails(extracted);
+
+      if (extracted.customerName) setCustomerName(extracted.customerName);
+      if (extracted.address) setDeliveryAddress(extracted.address);
+      if (extracted.quantity) setQuantity(extracted.quantity);
+      if (extracted.rate) setUnitPrice(extracted.rate);
+      if (extracted.productName) setProductName(extracted.productName);
+
+      const matchedProduct = companyProducts.find((product) =>
+        extracted.productId
+          ? product.id === extracted.productId
+          : product.name.trim().toLowerCase() === extracted.productName.trim().toLowerCase(),
+      );
+      setSelectedProduct(matchedProduct || null);
+      if (matchedProduct) {
+        setProductName(matchedProduct.name);
+        const extractedUnit = extracted.unit?.trim();
+        const presetUnit = PRESET_UNITS.find(
+          (candidate) => candidate.value.toLowerCase() === extractedUnit?.toLowerCase(),
+        );
+        if (presetUnit) {
+          setIsCustomUnit(false);
+          setUnit(presetUnit.value);
+        } else if (extractedUnit) {
+          setIsCustomUnit(true);
+          setCustomUnit(extractedUnit);
+          setUnit(extractedUnit);
+        } else {
+          setIsCustomUnit(false);
+          setUnit(matchedProduct.unit);
+        }
+      }
+
+      const net = Number((extracted.lineAmount || extracted.poNetAmount || "").replace(/[^\d.]/g, ""));
+      const gst = Number((extracted.poGstAmount || "").replace(/[^\d.]/g, ""));
+      if (net > 0 && gst > 0) setGstRate(String(Math.round((gst / net) * 10000) / 100));
+      const poDetails = [
+        extracted.poNumber && `Customer PO: ${extracted.poNumber}`,
+        extracted.poDate && `PO date: ${extracted.poDate}`,
+        extracted.poValidity && `PO validity: ${extracted.poValidity}`,
+        extracted.poGstBreakdown,
+      ].filter(Boolean).join(" · ");
+      if (poDetails) setNotes(poDetails);
+      if (extracted.warning) setPoOcrWarning(extracted.warning);
+      if (!matchedProduct && extracted.productName) {
+        setPoOcrWarning((current) => [current, `No matching inventory item found for “${extracted.productName}”. Select the catalog item before saving.`].filter(Boolean).join(" "));
+      }
+      toast.success("PO details extracted", {
+        description: "Review the filled fields and correct anything the document did not contain.",
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not read this document.";
+      setPoOcrWarning(message);
+      toast.error("PO OCR failed", { description: message });
+    } finally {
+      setPoOcrBusy(false);
+    }
+  };
 
   const matchingPurchaseOrders = useMemo(() => {
     const productKey = (selectedProduct?.name || productName).trim().toLowerCase();
@@ -1217,7 +1319,13 @@ export function OrderTable({
         open={createOpen}
         onOpenChange={(open) => {
           setCreateOpen(open);
-          if (!open) setSalesOrderMore(false);
+          if (!open) {
+            setSalesOrderMore(false);
+            setPoOcrApplied(false);
+            setPoOcrDetails(null);
+            setPoOcrFileName("");
+            setPoOcrWarning("");
+          }
         }}
       >
         <SheetContent className="app-sheet w-full sm:max-w-lg overflow-y-auto">
@@ -1232,6 +1340,132 @@ export function OrderTable({
             )}
           </SheetHeader>
           <form onSubmit={handleCreateOrder} className="mt-4 space-y-4 pb-[max(1rem,env(safe-area-inset-bottom,0px))]">
+            {customerPoFirst && !isSales && (
+              <label className="drawer-field">
+                Company
+                <select
+                  value={companyId}
+                  onChange={(event) => {
+                    setCompanyId(event.target.value);
+                    setPoOcrApplied(false);
+                    setPoOcrDetails(null);
+                    setPoOcrFileName("");
+                    setPoOcrWarning("");
+                    setCustomerName("");
+                    setSelectedProduct(null);
+                    setProductName("");
+                    setQuantity("50");
+                    setUnit("kg");
+                    setUnitPrice("300");
+                    setDeliveryAddress("");
+                  }}
+                >
+                  {companies.map((companyOption) => (
+                    <option key={companyOption.id} value={companyOption.id}>
+                      {companyOption.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <section className="rounded-lg border border-primary/25 bg-primary/5 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-bold text-foreground">Fill from customer PO</p>
+                  <p className="mt-0.5 text-[11px] text-muted-foreground">
+                    Upload a PDF or photo to read customer, item, quantity, rate, PO date, and address.
+                  </p>
+                </div>
+                <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-md border border-border bg-background px-3 text-xs font-semibold shadow-sm hover:bg-muted/50">
+                  {poOcrBusy ? <Loader2 className="size-3.5 animate-spin" /> : <Upload className="size-3.5" />}
+                  {poOcrBusy ? "Reading PO…" : "Upload & extract"}
+                  <input
+                    type="file"
+                    accept="application/pdf,image/*,.pdf"
+                    className="sr-only"
+                    disabled={poOcrBusy}
+                    onChange={(event) => {
+                      const file = event.currentTarget.files?.[0];
+                      if (file) void handleCustomerPoUpload(file);
+                      event.currentTarget.value = "";
+                    }}
+                  />
+                </label>
+              </div>
+              {poOcrFileName && !poOcrBusy && (
+                <p className="mt-2 text-[11px] text-muted-foreground">Read: {poOcrFileName}</p>
+              )}
+              {poOcrWarning && (
+                <p className="mt-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-800 dark:text-amber-300">
+                  {poOcrWarning}
+                </p>
+              )}
+              {poOcrDetails && (
+                <>
+                <dl className="mt-3 grid grid-cols-1 gap-2 border-t border-primary/15 pt-3 text-[11px] sm:grid-cols-2">
+                  {[
+                    ["Customer", poOcrDetails.customerName],
+                    ["PO number", poOcrDetails.poNumber],
+                    ["PO date", poOcrDetails.poDate],
+                    ["PO validity", poOcrDetails.poValidity],
+                    ["Product", poOcrDetails.productName],
+                    ["Product code", poOcrDetails.productCode],
+                    ["Quantity", [poOcrDetails.quantity, poOcrDetails.unit].filter(Boolean).join(" ")],
+                    ["Rate", poOcrDetails.rate ? `₹${poOcrDetails.rate}` : ""],
+                    ["Taxable value", poOcrDetails.lineAmount ? `₹${poOcrDetails.lineAmount}` : ""],
+                    ["Total value", poTotalAmount ? `₹${poTotalAmount}` : ""],
+                    ["GST amount", poOcrDetails.poGstAmount ? `₹${poOcrDetails.poGstAmount}` : ""],
+                    ["GST split", poOcrDetails.poGstBreakdown],
+                    ["GSTIN", poOcrDetails.gstin],
+                    ["Email", poOcrDetails.email],
+                    ["Phone", poOcrDetails.phone],
+                    ["Website", poOcrDetails.website],
+                    ["CIN", poOcrDetails.cin],
+                    ["Address", poOcrDetails.address],
+                  ].filter(([, value]) => Boolean(value)).map(([label, value]) => {
+                    const isPrimary = [
+                      "Product",
+                      "Quantity",
+                      "Rate",
+                      "Taxable value",
+                      "Total value",
+                      "GST amount",
+                    ].includes(label);
+                    const isTotal = label === "Total value";
+                    return (
+                      <div
+                        key={label}
+                        className={`min-w-0 rounded-md border p-2.5 ${
+                          isTotal
+                            ? "border-primary/40 bg-primary/10 sm:col-span-2"
+                            : isPrimary
+                              ? "border-emerald-600/25 bg-emerald-500/10"
+                              : "border-border/70 bg-background/70"
+                        } ${label === "Address" ? "sm:col-span-2" : ""}`}
+                      >
+                        <dt className={`text-[10px] font-semibold uppercase tracking-wide ${isPrimary ? "text-emerald-800 dark:text-emerald-300" : "text-muted-foreground"}`}>
+                          {label}
+                        </dt>
+                        <dd className={`mt-1 min-w-0 whitespace-normal break-words text-left ${isPrimary ? "font-bold text-foreground" : "font-medium text-foreground"}`}>
+                          {value}
+                        </dd>
+                      </div>
+                    );
+                  })}
+                </dl>
+                {customerPoFirst && !poOcrApplied && (
+                  <Button
+                    type="button"
+                    className="mt-3 w-full"
+                    onClick={() => setPoOcrApplied(true)}
+                  >
+                    OK — fill order form
+                  </Button>
+                )}
+                </>
+              )}
+            </section>
+            {(!customerPoFirst || poOcrApplied) && <>
             {(exceedsAvailable || shortageNotice) && (
               <div className="flex items-start gap-2.5 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive">
                 <AlertTriangle className="size-4 shrink-0 mt-0.5" />
@@ -1241,7 +1475,7 @@ export function OrderTable({
                 </p>
               </div>
             )}
-            {!isSales && (
+            {!isSales && !customerPoFirst && (
               <label className="drawer-field">
                 Company
                 <select
@@ -1692,6 +1926,7 @@ export function OrderTable({
                       ? "Save order"
                       : "Submit Order"}
             </Button>
+            </>}
           </form>
         </SheetContent>
       </Sheet>

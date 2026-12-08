@@ -4417,6 +4417,7 @@ export function ModuleWorkspace({
               initialCompanyId={routerSearch?.["company"]}
               initialNotes={routerSearch?.["notes"]}
               openCreateOnMount={false}
+              customerPoFirst
             />
           </section>
         </div>
