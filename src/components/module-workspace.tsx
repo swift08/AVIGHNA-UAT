@@ -279,7 +279,7 @@ export function ModuleWorkspace({
   const { company, currentUser, hasPermission, workspaceQuery, setWorkspaceQuery } = useWorkspace();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("All statuses");
-  const [tab, setTab] = useState("Overview");
+  const [tab, setTab] = useState(module === "customers" ? "Orders & Customer POs" : "Overview");
   // Payment collectors (sales) can see due/collection amounts on Accounts & Customers.
   const canViewAmounts =
     hasPermission("finance.view_amounts") ||
@@ -3765,6 +3765,14 @@ export function ModuleWorkspace({
     if (module === "leads") setTab("Pipeline");
   }, [module]);
 
+  // Customers land on orders first; preserve Customer Profiles only after it is explicitly selected.
+  useEffect(() => {
+    if (module !== "customers" || customerId) return;
+    if (tab !== "Orders & Customer POs" && tab !== "Customer Profiles") {
+      setTab("Orders & Customer POs");
+    }
+  }, [module, customerId, tab]);
+
   // Prefill purchase order from supplier profile deep link.
   useEffect(() => {
     if (module !== "purchases") return;
@@ -4085,7 +4093,7 @@ export function ModuleWorkspace({
                   tab === "Overview" &&
                   t === (isSuperAdmin ? "Companies" : "Team logins")) ||
                 (module === "suppliers" && tab === "Overview" && t === "Supplier Profiles") ||
-                (module === "customers" && tab === "Overview" && t === "Customer Profiles") ||
+                (module === "customers" && tab === "Overview" && t === "Orders & Customer POs") ||
                 (module === "accounts" &&
                   (tab === "Overview" || tab === "Invoices & Receivables") &&
                   t === (isSalesCollector ? "Payments due" : "All sections")) ||
