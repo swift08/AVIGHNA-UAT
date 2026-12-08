@@ -12526,7 +12526,7 @@ export function ModuleWorkspace({
           if (!open) setViewPurchaseOrder(null);
         }}
       >
-        <SheetContent className="w-full overflow-y-auto pb-10 sm:!max-w-none">
+        <SheetContent className="w-full overflow-y-auto px-4 py-6 pb-10 sm:!max-w-none sm:px-8 lg:px-10">
           {viewPurchaseOrder && (() => {
             const po = viewPurchaseOrder;
             const meta = parsePoNotes(po.notes);
@@ -12548,7 +12548,7 @@ export function ModuleWorkspace({
               </div>
             );
             return (
-              <div className="mx-auto w-full max-w-6xl space-y-6">
+              <div className="mx-auto w-full max-w-5xl space-y-6">
                 <SheetHeader className="pr-12">
                   <SheetTitle className="text-2xl">Purchase order #{po.id}</SheetTitle>
                   <SheetDescription>
