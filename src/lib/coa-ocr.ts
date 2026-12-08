@@ -505,6 +505,7 @@ function extractPoAmountFromText(text: string): number {
 export function extractCustomerPoFields(text: string): {
   poNumber: CoaField;
   poDate: CoaField;
+  productCode: CoaField;
   productName: CoaField;
   quantity: CoaField;
   rate: CoaField;
@@ -516,6 +517,7 @@ export function extractCustomerPoFields(text: string): {
     return {
       poNumber: emptyField(),
       poDate: emptyField(),
+      productCode: emptyField(),
       productName: emptyField(),
       quantity: emptyField(),
       rate: emptyField(),
@@ -705,6 +707,7 @@ export function extractCustomerPoFields(text: string): {
     /(malto\s*dextrin(?:e)?(?:\s*powder)?|sunmalt|dextrose\s*mono(?:hydrate|hydred)?|dextrose\s*anhydrous|liquid\s*glucose|sorbitol(?:-IP)?|maize\s*starch(?:\s*\(?maize\s*flour\)?)?)/i;
 
   let productName = emptyField();
+  let productCode = emptyField();
   let quantity = emptyField();
   let rate = emptyField();
   let unit = emptyField();
@@ -884,6 +887,10 @@ export function extractCustomerPoFields(text: string): {
       /^\s*\d+\s+(?:[A-Z]{1,8}-?\d{2,}|[A-Z0-9]{4,})\s+([\s\S]{3,90}?)\s+\d{6,10}\s+\d{1,2}(?:\.\d{1,2})?\s+(\d{1,3}(?:,\d{3})*(?:\.\d+)?)\s+(KG|KGS|Kilogram|L|LTR|EA|NOS?|PCS?)\s+([0-9]{1,3}(?:,[0-9]{3})*(?:\.\d{1,2})?)(?:\s+\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\s+[0-9]+(?:\.\d{1,2})?)?\s+([0-9]{1,3}(?:,\d{3})*(?:\.\d{1,2})?)/im,
     );
     if (hsnRow) {
+      const code = corpus.match(
+        /^\s*\d+\s+([A-Z]{1,8}-?\d{2,})\s+[\s\S]{3,90}?\s+\d{6,10}\s+/im,
+      );
+      if (code?.[1]) productCode = { value: code[1].trim(), confidence: 0.92 };
       const rawName = hsnRow[1].replace(/\s+/g, " ").trim();
       const qn = parseQuantityNumber(hsnRow[2]);
       const rn = parseQuantityNumber(hsnRow[4]);
@@ -1044,7 +1051,17 @@ export function extractCustomerPoFields(text: string): {
     }
   }
 
-  return { poNumber, poDate, productName, quantity, rate, customerName, unit, lineAmount };
+  return {
+    poNumber,
+    poDate,
+    productCode,
+    productName,
+    quantity,
+    rate,
+    customerName,
+    unit,
+    lineAmount,
+  };
 }
 
 /**

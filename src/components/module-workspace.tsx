@@ -13567,6 +13567,12 @@ export function ModuleWorkspace({
                       {poExtractDraft.productName || "—"}
                     </dd>
                   </div>
+                  {poExtractDraft.productCode ? (
+                    <div className="flex justify-between gap-3">
+                      <dt className="shrink-0 text-muted-foreground">Product code</dt>
+                      <dd className="text-right font-medium">{poExtractDraft.productCode}</dd>
+                    </div>
+                  ) : null}
                   <div className="rounded-md border border-primary/30 bg-primary/10 px-2.5 py-2 flex justify-between gap-3">
                     <dt className="shrink-0 font-semibold text-primary">Quantity</dt>
                     <dd className="text-right text-sm font-bold tabular-nums text-foreground">
@@ -13692,6 +13698,63 @@ export function ModuleWorkspace({
                       if (draft.rate) setPoRate(draft.rate);
                       if (draft.productId) setCustProductId(draft.productId);
 
+                      if (draft.productName && !draft.productId) {
+                        setPoSaving(true);
+                        try {
+                          const targetCompany =
+                            customerId && dbCustomers.find((item) => item.id === customerId)
+                              ? dbCustomers.find((item) => item.id === customerId)!.company_id
+                              : company === "all"
+                                ? "asian"
+                                : company === "ganesh"
+                                  ? "ganesh"
+                                  : "asian";
+                          const catalogProducts = await fetchProducts("all");
+                          const normalizedName = draft.productName.trim().toLowerCase();
+                          const existingProduct = catalogProducts.find(
+                            (item) =>
+                              item.company_id === targetCompany &&
+                              item.name.trim().toLowerCase() === normalizedName,
+                          );
+                          if (existingProduct?.id) {
+                            setCustProductId(existingProduct.id);
+                            setPoExtractHint("");
+                          } else {
+                            const code = draft.productCode || `CPO-${Date.now()}`;
+                            const codeInUse = catalogProducts.some(
+                              (item) => item.code.toLowerCase() === code.toLowerCase(),
+                            );
+                            const createdProduct = await createProduct({
+                              companyId: targetCompany,
+                              code: codeInUse ? `CPO-${Date.now()}` : code,
+                              name: draft.productName.trim(),
+                              category: "Customer PO",
+                              unit: draft.unit || "units",
+                              unitPrice: Number(draft.rate) || 0,
+                              wholesalePrice: Number(draft.rate) || 0,
+                              onHand: 0,
+                              reorderLevel: 0,
+                              creatorName: currentUser?.name || "Supervisor",
+                            });
+                            if (!createdProduct.id) {
+                              throw new Error("The product was saved without a catalog ID.");
+                            }
+                            setDbProducts((items) => [...items, createdProduct]);
+                            setCustProductId(createdProduct.id);
+                            setPoExtractHint("");
+                            toast.success(`Product added to catalog: ${createdProduct.name}`);
+                          }
+                        } catch (err) {
+                          toast.error("Could not add product to catalog", {
+                            description:
+                              err instanceof Error ? err.message : "Try adding the product manually.",
+                          });
+                          return;
+                        } finally {
+                          setPoSaving(false);
+                        }
+                      }
+
                       let customerId = draft.customerId || "";
                       if (draft.needsCustomerCreate && draft.customerName.trim()) {
                         setPoSaving(true);
@@ -13783,13 +13846,7 @@ export function ModuleWorkspace({
 
                       if (customerId) setPoCustomerId(customerId);
 
-                      if (draft.productName && !draft.productId) {
-                        setPoExtractHint(
-                          `PO product: ${draft.productName} — pick matching catalog product`,
-                        );
-                      } else {
-                        setPoExtractHint("");
-                      }
+                      setPoExtractHint("");
                       setPoFieldsReady(true);
                       toast.success("Details applied — complete the order form.");
                     }}

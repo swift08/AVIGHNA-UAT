@@ -38,6 +38,7 @@ type Stage = "processing" | "review";
 export type CustomerPoExtracted = {
   poNumber: string;
   poDate: string;
+  productCode?: string;
   productId: string;
   productName: string;
   quantity: string;
@@ -177,6 +178,7 @@ export async function readCustomerPoFromFile(opts: {
   const empty: CustomerPoReadResult = {
     poNumber: "",
     poDate: "",
+      productCode: "",
     productId: "",
     productName: "",
     quantity: "",
@@ -399,7 +401,7 @@ export async function readCustomerPoFromFile(opts: {
     }
     if (fields.productName.value && !product) {
       catalogNotes.push(
-        `Product "${fields.productName.value}" is not in catalog — pick the matching stock item after OK.`,
+        `Product "${fields.productName.value}" is not in catalog — OK will add it to the catalog from this PO.`,
       );
     }
 
@@ -423,6 +425,7 @@ export async function readCustomerPoFromFile(opts: {
     return {
       poNumber: (fields.poNumber.value || "").trim(),
       poDate: normalizeDateValue(fields.poDate.value) || (fields.poDate.value || "").trim(),
+      productCode: (fields.productCode.value || "").trim(),
       productId: product?.id || "",
       productName: (fields.productName.value || product?.name || "").trim(),
       quantity: qty > 0 ? String(qty) : "",
