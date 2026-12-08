@@ -7,6 +7,7 @@ import {
   Lock,
   Package,
   Plus,
+  Pencil,
   Truck,
   Upload,
   Loader2,
@@ -43,6 +44,8 @@ import {
   updateCustomer,
   deleteOrder,
   parsePurchaseReference,
+  parseOrderItemsSummary,
+  updateCustomerOrder,
   type DBOrder,
   type DBProduct,
   type DBCustomer,
@@ -98,10 +101,21 @@ export function OrderDetail({
   const [rejectReason, setRejectReason] = useState("");
   const [actionLoading, setActionLoading] = useState(false);
   const [managerOpen, setManagerOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
+  const [editCustomerName, setEditCustomerName] = useState("");
+  const [editQuantity, setEditQuantity] = useState("");
+  const [editUnit, setEditUnit] = useState("");
+  const [editUnitPrice, setEditUnitPrice] = useState("");
+  const [editDeliveryAddress, setEditDeliveryAddress] = useState("");
+  const [editExpectedDelivery, setEditExpectedDelivery] = useState("");
+  const [editSaving, setEditSaving] = useState(false);
 
   useEffect(() => {
-    if (order) setManagerOpen(false);
-  }, [order]);
+    if (order) {
+      setManagerOpen(false);
+      setEditOpen(false);
+    }
+  }, [order?.id]);
 
   const isSuperAdmin = currentUser?.role === "super_admin" || hasPermission("*");
   const orderNotes =
@@ -118,6 +132,27 @@ export function OrderDetail({
   const orderAmount = "amount" in order ? order.amount : order.total_amount;
   const orderCustomer = "customer" in order ? order.customer : order.customer_name;
   const orderItems = "items" in order ? order.items : order.items_summary;
+  const parsedOrderLine = parseOrderItemsSummary(typeof orderItems === "string" ? orderItems : undefined);
+  const orderLine = "line_items" in order ? order.line_items?.[0] : undefined;
+  const orderQuantity = Number(orderLine?.quantity ?? parsedOrderLine?.quantity) || 0;
+  const orderUnit = orderLine?.unit || (typeof orderItems === "string" ? orderItems.match(/·\s*[\d.]+\s+([^·]+)/)?.[1]?.trim() : "") || "—";
+  const orderRemaining = Math.max(0, Number(orderLine?.remaining_quantity ?? ("items_remaining_quantity" in order ? order.items_remaining_quantity : undefined) ?? orderQuantity) || 0);
+  const orderSubtotal = Number("subtotal" in order ? order.subtotal : orderAmount) || 0;
+  const orderDiscount = Number("discount" in order ? order.discount : 0) || 0;
+  const orderTax = Number("tax" in order ? order.tax : 0) || 0;
+  const orderRate = Number(orderLine?.unit_price) || (orderQuantity > 0 ? orderSubtotal / orderQuantity : 0);
+  const storedOrderLines = "line_items" in order ? order.line_items || [] : [];
+  const displayOrderLines = storedOrderLines.length
+    ? storedOrderLines
+    : parsedOrderLine
+      ? [{
+          product_name: parsedOrderLine.productName,
+          quantity: parsedOrderLine.quantity,
+          unit: orderUnit,
+          unit_price: orderRate,
+          remaining_quantity: orderRemaining,
+        }]
+      : [];
   const purchaseReference = parsePurchaseReference(
     typeof orderItems === "string" ? orderItems : undefined,
   );
@@ -206,6 +241,46 @@ export function OrderDetail({
     }
   };
 
+  const openEditOrder = () => {
+    const summary = parseOrderItemsSummary(typeof orderItems === "string" ? orderItems : undefined);
+    const summaryUnit = typeof orderItems === "string" ? orderItems.match(/·\s*[\d.]+\s+([^·]+)/)?.[1]?.trim() : "";
+    const quantity = summary?.quantity || 0;
+    const subtotal = "subtotal" in order ? Number(order.subtotal) : Number(orderAmount);
+    setEditCustomerName(orderCustomer);
+    setEditQuantity(quantity ? String(quantity) : "");
+    setEditUnit(summaryUnit || "kg");
+    setEditUnitPrice(quantity && subtotal ? (subtotal / quantity).toFixed(2).replace(/\.00$/, "") : "");
+    setEditDeliveryAddress("delivery_address" in order ? order.delivery_address || "" : "");
+    setEditExpectedDelivery("expected_delivery" in order ? order.expected_delivery?.slice(0, 10) || "" : "");
+    setEditOpen(true);
+  };
+
+  const saveOrderEdits = async () => {
+    setEditSaving(true);
+    try {
+      await updateCustomerOrder({
+        orderId: order.id,
+        customerName: editCustomerName,
+        quantity: Number(editQuantity),
+        unit: editUnit,
+        unitPrice: Number(editUnitPrice),
+        deliveryAddress: editDeliveryAddress,
+        expectedDelivery: editExpectedDelivery,
+        updatedByName: currentUser?.name || "Supervisor",
+      });
+      toast.success("Order updated");
+      setEditOpen(false);
+      onUpdate?.();
+      onClose();
+    } catch (error) {
+      toast.error("Could not update order", {
+        description: error instanceof Error ? error.message : "Please check the values and try again.",
+      });
+    } finally {
+      setEditSaving(false);
+    }
+  };
+
   return (
     <>
       <Sheet
@@ -218,12 +293,12 @@ export function OrderDetail({
           }
         }}
       >
-        <SheetContent className="app-sheet w-full sm:max-w-lg overflow-y-auto">
-          <SheetHeader className="text-left pr-12">
+        <SheetContent className="app-sheet fixed inset-0 h-[100dvh] w-screen max-w-none sm:max-w-none md:max-w-none items-center overflow-y-auto">
+          <SheetHeader className="mx-auto w-full max-w-5xl text-left pr-12">
             <SheetTitle className="text-base sm:text-lg break-all">{order.id}</SheetTitle>
             <SheetDescription>Order & approval</SheetDescription>
           </SheetHeader>
-          <div className="mt-5 space-y-5">
+          <div className="mx-auto mt-5 w-full max-w-5xl space-y-5">
             <div className="flex items-center gap-3">
               <span className="avatar size-12 text-sm">{orderInitials}</span>
               <div>
@@ -255,6 +330,110 @@ export function OrderDetail({
                 {order.status}
               </span>
             </div>
+
+            <section className="rounded-xl border border-border bg-card p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold">Order summary</h3>
+                  <p className="mt-1 text-xs text-muted-foreground">Products, quantities, pricing, and delivery information.</p>
+                </div>
+                {"customer_po_number" in order && order.customer_po_number && (
+                  <span className="rounded-md bg-muted px-2.5 py-1 text-xs font-semibold">PO {order.customer_po_number}</span>
+                )}
+              </div>
+
+              <div className="space-y-3">
+                {displayOrderLines.length ? displayOrderLines.map((line, index) => {
+                  const quantity = Number(line.quantity) || 0;
+                  const remaining = Math.max(0, Number(line.remaining_quantity ?? (displayOrderLines.length === 1 ? orderRemaining : quantity)) || 0);
+                  const delivered = Math.max(0, quantity - remaining);
+                  const unit = line.unit || "—";
+                  const rate = Number(line.unit_price) || (quantity > 0 ? orderSubtotal / quantity : 0);
+                  return (
+                    <div key={`${index}-${line.product_name}`} className="grid grid-cols-1 gap-3 rounded-lg border border-border bg-muted/10 p-3 sm:grid-cols-2 xl:grid-cols-5">
+                      <div className="min-w-0 sm:col-span-2 xl:col-span-1">
+                        <p className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">Product</p>
+                        <p className="mt-1 break-words text-sm font-semibold">{line.product_name || "—"}</p>
+                        {index === 0 && purchaseReference && <p className="mt-1 text-[11px] text-muted-foreground">Reference: {purchaseReference}</p>}
+                      </div>
+                      <div><p className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">Ordered quantity</p><p className="mt-1 text-sm font-semibold">{quantity ? `${quantity.toLocaleString("en-IN")} ${unit}` : "—"}</p></div>
+                      <div><p className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">Rate per unit</p><p className="mt-1 text-sm font-semibold">{rate ? money(rate) : "—"}</p></div>
+                      <div><p className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">Delivered</p><p className="mt-1 text-sm font-semibold">{delivered.toLocaleString("en-IN")} {unit}</p></div>
+                      <div><p className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">Remaining</p><p className="mt-1 text-sm font-semibold">{remaining.toLocaleString("en-IN")} {unit}</p></div>
+                    </div>
+                  );
+                }) : (
+                  <div className="rounded-lg border border-dashed border-border p-3 text-sm text-muted-foreground">No product line details are attached to this order.</div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                <div className="rounded-lg border border-border p-3">
+                  <p className="text-xs font-semibold">Amount breakdown</p>
+                  <dl className="mt-2 space-y-2 text-xs">
+                    <div className="flex justify-between gap-4"><dt className="text-muted-foreground">Taxable value</dt><dd className="font-medium">{money(Math.max(0, orderSubtotal - orderDiscount))}</dd></div>
+                    {orderDiscount > 0 && <div className="flex justify-between gap-4"><dt className="text-muted-foreground">Discount</dt><dd className="font-medium">−{money(orderDiscount)}</dd></div>}
+                    <div className="flex justify-between gap-4"><dt className="text-muted-foreground">GST / tax</dt><dd className="font-medium">{money(orderTax)}</dd></div>
+                    <div className="flex justify-between gap-4 border-t border-border pt-2"><dt className="font-semibold">Order total</dt><dd className="font-bold">{money(Number(orderAmount) || 0)}</dd></div>
+                  </dl>
+                </div>
+                <div className="rounded-lg border border-border p-3">
+                  <p className="text-xs font-semibold">Delivery &amp; PO details</p>
+                  <dl className="mt-2 space-y-2 text-xs">
+                    <div className="flex justify-between gap-4"><dt className="shrink-0 text-muted-foreground">Expected delivery</dt><dd className="text-right">{"expected_delivery" in order && order.expected_delivery ? order.expected_delivery.slice(0, 10) : "Not specified"}</dd></div>
+                    {"customer_po_date" in order && order.customer_po_date && <div className="flex justify-between gap-4"><dt className="shrink-0 text-muted-foreground">PO date</dt><dd className="text-right">{order.customer_po_date}</dd></div>}
+                    <div className="border-t border-border pt-2">
+                      <dt className="text-muted-foreground">Delivery address</dt>
+                      <dd className="mt-1 break-words text-foreground">{"delivery_address" in order && order.delivery_address ? order.delivery_address : "Not specified"}</dd>
+                    </div>
+                  </dl>
+                </div>
+              </div>
+            </section>
+
+            {hasPermission("orders.edit") && order.status !== "Delivered" && (
+              <div className="rounded-lg border border-border bg-card p-4 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-semibold">Order details</p>
+                    <p className="mt-1 text-[11px] text-muted-foreground">Edit customer, quantity, rate, and delivery details.</p>
+                  </div>
+                  {!editOpen && (
+                    <Button size="sm" variant="outline" onClick={openEditOrder}>
+                      <Pencil className="mr-1.5 size-3.5" /> Edit order
+                    </Button>
+                  )}
+                </div>
+                {editOpen && (
+                  <div className="space-y-3">
+                    <label className="block text-xs font-medium">Customer
+                      <input className="mt-1 w-full text-sm" value={editCustomerName} onChange={(event) => setEditCustomerName(event.target.value)} />
+                    </label>
+                    <div className="grid grid-cols-2 gap-3">
+                      <label className="block text-xs font-medium">Quantity
+                        <input className="mt-1 w-full text-sm" type="number" min="0.001" step="any" value={editQuantity} onChange={(event) => setEditQuantity(event.target.value)} />
+                      </label>
+                      <label className="block text-xs font-medium">Unit
+                        <input className="mt-1 w-full text-sm" value={editUnit} onChange={(event) => setEditUnit(event.target.value)} />
+                      </label>
+                    </div>
+                    <label className="block text-xs font-medium">Rate per unit (₹)
+                      <input className="mt-1 w-full text-sm" type="number" min="0" step="any" value={editUnitPrice} onChange={(event) => setEditUnitPrice(event.target.value)} />
+                    </label>
+                    <label className="block text-xs font-medium">Delivery address
+                      <textarea className="mt-1 w-full text-sm" rows={2} value={editDeliveryAddress} onChange={(event) => setEditDeliveryAddress(event.target.value)} />
+                    </label>
+                    <label className="block text-xs font-medium">Expected delivery
+                      <input className="mt-1 w-full text-sm" type="date" value={editExpectedDelivery} onChange={(event) => setEditExpectedDelivery(event.target.value)} />
+                    </label>
+                    <div className="flex justify-end gap-2">
+                      <Button size="sm" variant="outline" disabled={editSaving} onClick={() => setEditOpen(false)}>Cancel</Button>
+                      <Button size="sm" disabled={editSaving} onClick={saveOrderEdits}>{editSaving ? "Saving…" : "Save changes"}</Button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* APPROVAL & INVOICE ACTION CONTROLS */}
             {(order.status === "Pending approval" || order.status === "Procuring") && (
@@ -521,26 +700,32 @@ export function OrderDetail({
                   {orderOwner}
                 </button>
               </p>
-              {currentUser?.role === "super_admin" && (
+              {hasPermission("orders.edit") && (
                 <div className="border-t border-border pt-4 mt-6">
                   <Button
                     variant="destructive"
                     size="sm"
                     className="w-full text-xs font-bold gap-1.5 cursor-pointer"
                     onClick={async () => {
-                      if (
-                        confirm(
-                          `Super Admin: Permanently delete Order #${order.id}? This action cannot be undone.`,
-                        )
-                      ) {
+                      if (!confirm(`Permanently delete Order #${order.id}, including its linked invoices, payments, and delivery records? This cannot be undone.`)) return;
+                      setActionLoading(true);
+                      try {
                         await deleteOrder(order.id, currentUser?.name);
-                        if (onUpdate) onUpdate();
+                        toast.success(`Order #${order.id} deleted`);
+                        onUpdate?.();
                         onClose();
+                      } catch (error) {
+                        toast.error("Could not delete order", {
+                          description: error instanceof Error ? error.message : "Please try again.",
+                        });
+                      } finally {
+                        setActionLoading(false);
                       }
                     }}
+                    disabled={actionLoading}
                   >
                     <Trash2 className="size-3.5" />
-                    Delete Order (Super Admin)
+                    {actionLoading ? "Deleting…" : "Delete order"}
                   </Button>
                 </div>
               )}
@@ -1112,11 +1297,11 @@ export function OrderTable({
     const factor = unitConversionFactor(finalUnit, selectedProduct.unit);
     const qtyInBaseUnit = qty * factor;
 
-    if (qtyInBaseUnit > available) {
-      const msg = `Insufficient stock. Only ${available} ${selectedProduct.unit} available, but order requests ${qty} ${finalUnit}${factor !== 1 ? ` (${qtyInBaseUnit} ${selectedProduct.unit})` : ""}.`;
-      setShortageNotice(msg);
-      toast.error("Order blocked — not enough stock", { description: msg });
-      return;
+    const shortageQty = Math.max(0, qtyInBaseUnit - available);
+    if (shortageQty > 0) {
+      setShortageNotice(
+        `This order will be created for the full quantity. ${available} ${selectedProduct.unit} are available now; ${shortageQty} ${selectedProduct.unit} will remain to fulfill after replenishment.`,
+      );
     }
 
     setIsSubmitting(true);
@@ -1202,10 +1387,19 @@ export function OrderTable({
     }
 
     const needsApproval = res.order?.status === "Pending approval";
-    toast.success(needsApproval ? "Order sent for price approval" : "Order created", {
-      description: needsApproval
-        ? `Order #${res.orderId} for ${customerName} is below catalog selling price and needs Super Admin approval.`
-        : `Order #${res.orderId} for ${customerName} is ready for invoicing — no approval needed.`,
+    const needsReplenishment = Boolean(res.shortage);
+    toast.success(
+      needsApproval
+        ? "Order sent for price approval"
+        : needsReplenishment
+          ? "Order created — stock replenishment needed"
+          : "Order created",
+      {
+        description: needsApproval
+          ? `Order #${res.orderId} for ${customerName} is below catalog selling price and needs Super Admin approval.`
+          : needsReplenishment
+            ? `Order #${res.orderId} is recorded for the full quantity, with ${res.shortageQty} ${finalUnit} still to fulfill. Approve the order, then record each delivery as stock becomes available.`
+            : `Order #${res.orderId} for ${customerName} is ready for invoicing — no approval needed.`,
     });
     if (onRefresh) onRefresh();
     setCreateOpen(false);
@@ -1260,21 +1454,24 @@ export function OrderTable({
   const renderRowActions = (o: Order | DBOrder) => {
     return (
       <div className="flex items-center gap-2 justify-end shrink-0">
-        {currentUser?.role === "super_admin" ? (
+        {hasPermission("orders.edit") ? (
           <Button
             variant="ghost"
             size="icon"
             className="size-6 text-muted-foreground hover:text-destructive hover:bg-destructive/10 cursor-pointer"
-            title="Delete Order (Super Admin)"
+            title="Delete order"
+            aria-label={`Delete order ${o.id}`}
             onClick={async (e) => {
               e.stopPropagation();
-              if (
-                confirm(
-                  `Super Admin: Permanently delete Order #${o.id}? This action cannot be undone.`,
-                )
-              ) {
+              if (!confirm(`Permanently delete Order #${o.id}, including its linked invoices, payments, and delivery records? This cannot be undone.`)) return;
+              try {
                 await deleteOrder(o.id, currentUser?.name);
-                if (onRefresh) onRefresh();
+                toast.success(`Order #${o.id} deleted`);
+                onRefresh?.();
+              } catch (error) {
+                toast.error("Could not delete order", {
+                  description: error instanceof Error ? error.message : "Please try again.",
+                });
               }
             }}
           >
@@ -1402,7 +1599,20 @@ export function OrderTable({
               const dateStr = "date" in o ? o.date : o.created_at?.split("T")[0];
 
               return (
-                <tr key={o.id}>
+                <tr
+                  key={o.id}
+                  className="cursor-pointer hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`Open order details for ${cust}`}
+                  onClick={() => setSelected(o)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      setSelected(o);
+                    }
+                  }}
+                >
                   <td>
                     <div>
                       <p className="font-semibold text-foreground">{cust}</p>
@@ -1642,7 +1852,7 @@ export function OrderTable({
                 <AlertTriangle className="size-4 shrink-0 mt-0.5" />
                 <p>
                   {shortageNotice ||
-                    `Insufficient stock. Only ${availableStock} ${unit} available. Orders above available inventory are not allowed.`}
+                    `Stock warning: ${availableStock} ${unit} available now. The order can still be created; the unfulfilled quantity will remain open for later delivery.`}
                 </p>
               </div>
             )}
@@ -1777,7 +1987,7 @@ export function OrderTable({
                     setQuantity(e.target.value);
                     setShortageNotice(null);
                   }}
-                  className={exceedsAvailable ? "border-destructive focus-visible:ring-destructive" : undefined}
+                  className={exceedsAvailable ? "border-amber-500 focus-visible:ring-amber-500" : undefined}
                 />
               </label>
               {(!isSales || salesOrderMore) && (
@@ -2085,17 +2295,15 @@ export function OrderTable({
             <Button
               type="submit"
               className="w-full mt-2 min-h-12 text-base font-bold"
-              disabled={isSubmitting || exceedsAvailable || !selectedProduct}
+              disabled={isSubmitting || !selectedProduct}
             >
               {isSubmitting
                 ? "Saving…"
-                : exceedsAvailable
-                  ? "Stock too low"
-                  : selectedProduct && parseFloat(unitPrice) < Number(selectedProduct.unit_price)
-                    ? "Save (needs approval)"
-                    : isSales
-                      ? "Save order"
-                      : "Submit Order"}
+                : selectedProduct && parseFloat(unitPrice) < Number(selectedProduct.unit_price)
+                  ? "Save (needs approval)"
+                  : isSales
+                    ? "Save order"
+                    : "Submit Order"}
             </Button>
             </>}
           </form>

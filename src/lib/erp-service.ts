@@ -65,6 +65,20 @@ export interface DBOrder {
   batch_id?: string | null | undefined;
   batch_number?: string | null | undefined;
   stock_deducted?: boolean | undefined;
+  items_remaining_quantity?: number | undefined;
+  line_items?: DBOrderLineItem[] | undefined;
+}
+
+export interface DBOrderLineItem {
+  product_id?: string | null | undefined;
+  product_name: string;
+  quantity: number;
+  remaining_quantity?: number | null | undefined;
+  unit?: string | null | undefined;
+  unit_price?: number | null | undefined;
+  discount?: number | null | undefined;
+  tax?: number | null | undefined;
+  total_price?: number | null | undefined;
 }
 
 export interface DBProduct {
@@ -393,12 +407,49 @@ export async function fetchOrders(companyId: CompanyId): Promise<DBOrder[]> {
     if (error || !data) {
       throw error;
     }
-    const mapped = (data as Array<DBOrder & { notes?: string }>).map((ord) => {
+    const orderRows = data as Array<DBOrder & { notes?: string }>;
+    const remainingByOrder = new Map<string, number>();
+    const orderIds = orderRows.map((order) => order.id).filter(Boolean);
+    if (orderIds.length > 0) {
+      const { data: orderItems } = await supabase
+        .from("order_items")
+        .select("order_id, product_id, product_name, quantity, remaining_quantity, unit, unit_price, discount, tax, total_price")
+        .in("order_id", orderIds);
+      const lineItemsByOrder = new Map<string, DBOrderLineItem[]>();
+      for (const item of orderItems || []) {
+        const itemRemaining = Number(item.remaining_quantity ?? item.quantity) || 0;
+        remainingByOrder.set(
+          item.order_id,
+          (remainingByOrder.get(item.order_id) || 0) + itemRemaining,
+        );
+        const lines = lineItemsByOrder.get(item.order_id) || [];
+        lines.push({
+          product_id: item.product_id,
+          product_name: item.product_name,
+          quantity: Number(item.quantity) || 0,
+          remaining_quantity: item.remaining_quantity,
+          unit: item.unit,
+          unit_price: item.unit_price,
+          discount: item.discount,
+          tax: item.tax,
+          total_price: item.total_price,
+        });
+        lineItemsByOrder.set(item.order_id, lines);
+      }
+      for (const order of orderRows) {
+        const lines = lineItemsByOrder.get(order.id);
+        if (lines?.length) (order as DBOrder).line_items = lines;
+      }
+    }
+    const mapped = orderRows.map((ord) => {
+      const withRemaining = remainingByOrder.has(ord.id)
+        ? { ...ord, items_remaining_quantity: remainingByOrder.get(ord.id) }
+        : ord;
       if (!ord.transport_mode && ord.notes) {
         const parsed = parseTransportFromNotes(ord.notes);
-        return { ...ord, ...parsed };
+        return { ...withRemaining, ...parsed };
       }
-      return ord;
+      return withRemaining;
     });
     return mapped as DBOrder[];
   } catch {
@@ -482,8 +533,8 @@ export async function createOrder(payload: {
       }
     }
 
-    // Inventory check & catalog price verification
-    // Orders above available stock are rejected — sales cannot create shortage orders.
+    // Inventory check & catalog price verification. Keep the full order even when only
+    // part of it is in stock; fulfillment can then record staged deliveries.
     let shortage = false;
     let shortageQty = 0;
     let catalogSellingPrice = payload.catalogPrice || 0;
@@ -502,10 +553,8 @@ export async function createOrder(payload: {
         }
         const available = Math.max(0, Number(prod.on_hand) - Number(prod.reserved));
         if (payload.quantity > available) {
-          return {
-            success: false,
-            error: `Insufficient stock. Only ${available} ${unitLabel} available, but order requests ${payload.quantity} ${unitLabel}. Reduce quantity to ${available} or less.`,
-          };
+          shortage = true;
+          shortageQty = payload.quantity - available;
         }
       }
     } else if (payload.productName) {
@@ -522,10 +571,8 @@ export async function createOrder(payload: {
         }
         const available = Math.max(0, Number(prod.on_hand) - Number(prod.reserved));
         if (payload.quantity > available) {
-          return {
-            success: false,
-            error: `Insufficient stock. Only ${available} ${unitLabel} available, but order requests ${payload.quantity} ${unitLabel}. Reduce quantity to ${available} or less.`,
-          };
+          shortage = true;
+          shortageQty = payload.quantity - available;
         }
       }
     }
@@ -909,6 +956,102 @@ export function parsePurchaseReference(itemsSummary?: string | null): string {
   return parseOrderItemsSummary(itemsSummary)?.purchaseReference || "";
 }
 
+/** Update the single product line used by customer sales orders. */
+export async function updateCustomerOrder(payload: {
+  orderId: string;
+  customerName: string;
+  quantity: number;
+  unit: string;
+  unitPrice: number;
+  deliveryAddress?: string;
+  expectedDelivery?: string;
+  updatedByName: string;
+}): Promise<void> {
+  await requirePermission("orders.edit");
+
+  const quantity = Number(payload.quantity);
+  const unitPrice = Number(payload.unitPrice);
+  if (!Number.isFinite(quantity) || quantity <= 0) throw new Error("Quantity must be greater than zero.");
+  if (!Number.isFinite(unitPrice) || unitPrice < 0) throw new Error("Rate must be zero or greater.");
+  if (!payload.customerName.trim()) throw new Error("Customer name is required.");
+
+  const { data: order, error: orderFetchError } = await supabase
+    .from("orders")
+    .select("*")
+    .eq("id", payload.orderId)
+    .single();
+  if (orderFetchError || !order) throw orderFetchError || new Error("Order was not found.");
+  if (order.status === "Delivered") throw new Error("Delivered orders cannot be edited.");
+
+  const { data: lineItems, error: lineFetchError } = await supabase
+    .from("order_items")
+    .select("id, product_name, quantity, remaining_quantity, unit, unit_price, discount, tax, total_price, purchase_reference")
+    .eq("order_id", payload.orderId);
+  if (lineFetchError) throw lineFetchError;
+  if ((lineItems || []).length > 1) {
+    throw new Error("This order has multiple product lines. Edit is currently available for single-product orders.");
+  }
+
+  const line = lineItems?.[0];
+  const previousQuantity = Number(line?.quantity ?? parseOrderItemsSummary(order.items_summary)?.quantity ?? 0);
+  const previousRemaining = Number(line?.remaining_quantity ?? previousQuantity);
+  const alreadyDelivered = Math.max(0, previousQuantity - previousRemaining);
+  if (quantity < alreadyDelivered) {
+    throw new Error(`Quantity cannot be less than the ${alreadyDelivered} already delivered.`);
+  }
+
+  const previousSubtotal = Number(order.subtotal) || 0;
+  const previousTax = Number(order.tax) || 0;
+  const subtotal = quantity * unitPrice;
+  const taxRate = previousSubtotal > 0 ? previousTax / previousSubtotal : 0;
+  const tax = Math.round(subtotal * taxRate * 100) / 100;
+  const discount = Number(order.discount) || 0;
+  const total = Math.max(0, subtotal - discount + tax);
+  const unit = payload.unit.trim() || line?.unit || "units";
+  const productName = String(line?.product_name || parseOrderItemsSummary(order.items_summary)?.productName || "").trim();
+  const summary = productName
+    ? formatOrderItemsSummary(productName, quantity, unit, line?.purchase_reference)
+    : order.items_summary;
+
+  const { error: orderUpdateError } = await supabase
+    .from("orders")
+    .update({
+      customer_name: payload.customerName.trim(),
+      subtotal,
+      tax,
+      total_amount: total,
+      items_summary: summary,
+      delivery_address: payload.deliveryAddress?.trim() || null,
+      expected_delivery: payload.expectedDelivery || null,
+    })
+    .eq("id", payload.orderId);
+  if (orderUpdateError) throw orderUpdateError;
+
+  if (line) {
+    const { error: lineUpdateError } = await supabase
+      .from("order_items")
+      .update({
+        quantity,
+        remaining_quantity: quantity - alreadyDelivered,
+        unit,
+        unit_price: unitPrice,
+        tax,
+        total_price: total,
+      })
+      .eq("id", line.id);
+    if (lineUpdateError) throw lineUpdateError;
+  }
+
+  await logAudit({
+    userName: payload.updatedByName,
+    companyId: order.company_id,
+    module: "orders",
+    action: "order_updated",
+    recordId: payload.orderId,
+    description: `${payload.updatedByName} edited Order #${payload.orderId}: ${quantity} ${unit} at ₹${unitPrice} per unit.`,
+  });
+}
+
 /** Aggregate ordered qty for a product across active/valid orders. */
 export function outboundOrderedQuantity(
   orders: DBOrder[],
@@ -931,7 +1074,10 @@ export function outboundOrderedQuantity(
     if (!line) continue;
     const lineName = line.productName.toLowerCase();
     if (lineName === nameKey || lineName === codeKey) {
-      total += line.quantity;
+      total += Math.max(
+        0,
+        Number(order.items_remaining_quantity ?? line.quantity) || 0,
+      );
     }
   }
   return total;
@@ -1573,7 +1719,109 @@ export async function completeDelivery(payload: {
   remarks?: string | undefined;
   completedByName: string;
 }) {
-  await requirePermission("logistics.deliver");
+  await requireAnyPermission(["logistics.deliver", "orders.approve", "admin.manage"]);
+  const { data: orderRow, error: orderFetchError } = await supabase
+    .from("orders")
+    .select("items_summary, stock_deducted")
+    .eq("id", payload.orderId)
+    .maybeSingle();
+  if (orderFetchError || !orderRow) {
+    throw new Error("Could not find this order to record its delivery quantity.");
+  }
+  const orderedQuantity = Number(parseOrderItemsSummary(orderRow.items_summary)?.quantity) || 0;
+  if (!(orderedQuantity > 0)) {
+    throw new Error("Could not read the ordered quantity from this order.");
+  }
+  const { data: priorDeliveries, error: priorDeliveriesError } = await supabase
+    .from("deliveries")
+    .select("id, status, delivered_quantity")
+    .eq("order_id", payload.orderId);
+  if (priorDeliveriesError) throw priorDeliveriesError;
+  const deliveredBefore = (priorDeliveries || [])
+    .filter(
+      (row) =>
+        row.id !== payload.deliveryId &&
+        ["Delivered", "Partially Delivered"].includes(String(row.status)),
+    )
+    .reduce((sum, row) => {
+      const delivered = Number(row.delivered_quantity);
+      if (Number.isFinite(delivered) && delivered > 0) return sum + delivered;
+      return row.status === "Delivered" ? sum + orderedQuantity : sum;
+    }, 0);
+  const pendingBefore = Math.max(0, orderedQuantity - deliveredBefore);
+  if (!(pendingBefore > 0)) throw new Error("This order has already been fully delivered.");
+
+  const requestedOutcome = payload.outcome || "Delivered";
+  const deliveredQuantity = Number(payload.deliveredQuantity) || 0;
+  if (requestedOutcome === "Failed" && deliveredQuantity !== 0) {
+    throw new Error("A failed delivery must have zero delivered quantity.");
+  }
+  if (deliveredQuantity < 0 || deliveredQuantity > pendingBefore + 1e-9) {
+    throw new Error(`Delivered quantity must be between 0 and the ${pendingBefore} still pending.`);
+  }
+  if (requestedOutcome !== "Failed" && !(deliveredQuantity > 0)) {
+    throw new Error("Enter a delivered quantity greater than zero.");
+  }
+  const outcome =
+    requestedOutcome === "Failed"
+      ? "Failed"
+      : deliveredQuantity >= pendingBefore - 1e-9
+        ? "Delivered"
+        : "Partially Delivered";
+  const remainingAfter = Math.max(0, pendingBefore - deliveredQuantity);
+
+  const { data: orderItems } = await supabase
+    .from("order_items")
+    .select("product_id")
+    .eq("order_id", payload.orderId);
+  const productId = orderItems?.find((item) => item.product_id)?.product_id;
+  if (deliveredQuantity > 0 && !orderRow.stock_deducted && productId) {
+    const { data: product, error: productError } = await supabase
+      .from("products")
+      .select("on_hand, reserved, unit")
+      .eq("id", productId)
+      .maybeSingle();
+    if (productError) throw productError;
+    if (product) {
+      const onHand = Number(product.on_hand) || 0;
+      const available = Math.max(0, onHand - (Number(product.reserved) || 0));
+      if (deliveredQuantity > available + 1e-9) {
+        throw new Error(
+          `Only ${available} ${product.unit || "units"} are available to deliver now; record a partial delivery for that quantity.`,
+        );
+      }
+      const { error: stockError } = await supabase
+        .from("products")
+        .update({ on_hand: Math.max(0, onHand - deliveredQuantity) })
+        .eq("id", productId);
+      if (stockError) throw stockError;
+
+      const { data: batches } = await supabase
+        .from("product_batches")
+        .select("id, quantity")
+        .eq("product_id", productId)
+        .gt("quantity", 0)
+        .order("created_at", { ascending: true });
+      let remainingBatchDeduction = deliveredQuantity;
+      for (const batch of batches || []) {
+        if (remainingBatchDeduction <= 0) break;
+        const batchQuantity = Number(batch.quantity) || 0;
+        const deducted = Math.min(batchQuantity, remainingBatchDeduction);
+        const { error: batchError } = await supabase
+          .from("product_batches")
+          .update({ quantity: Math.max(0, batchQuantity - deducted) })
+          .eq("id", batch.id);
+        if (batchError) console.warn("Delivery batch stock update notice:", batchError);
+        remainingBatchDeduction -= deducted;
+      }
+    }
+  }
+
+  await supabase
+    .from("order_items")
+    .update({ remaining_quantity: remainingAfter })
+    .eq("order_id", payload.orderId);
+
   let signaturePath: string | undefined;
   const photoPaths: string[] = [];
 
@@ -1601,9 +1849,6 @@ export async function completeDelivery(payload: {
     }
   }
 
-  const outcome =
-    payload.outcome || (payload.remainingQuantity <= 0 ? "Delivered" : "Partially Delivered");
-
   const orderStatus =
     outcome === "Delivered"
       ? "Delivered"
@@ -1624,8 +1869,8 @@ export async function completeDelivery(payload: {
     .from("deliveries")
     .update({
       status: outcome,
-      delivered_quantity: payload.deliveredQuantity,
-      remaining_quantity: payload.remainingQuantity,
+      delivered_quantity: deliveredQuantity,
+      remaining_quantity: remainingAfter,
       gps_latitude: payload.latitude,
       gps_longitude: payload.longitude,
       gps_captured_at: new Date().toISOString(),
@@ -1676,7 +1921,12 @@ export async function warehouseReleaseOrder(payload: {
   releasedByName: string;
   notes?: string | undefined;
 }) {
-  await requireAnyPermission(["logistics.deliver", "logistics.dispatch", "admin.manage"]);
+  await requireAnyPermission([
+    "logistics.deliver",
+    "logistics.dispatch",
+    "orders.approve",
+    "admin.manage",
+  ]);
   if (!payload.photoDataUrl?.trim()) {
     throw new Error("Upload a warehouse release photo before marking Going for delivery.");
   }
@@ -1696,7 +1946,7 @@ export async function warehouseReleaseOrder(payload: {
     .filter(Boolean)
     .join(" · ");
 
-  if (existing?.id) {
+  if (existing?.id && ["Queued", "Out for delivery"].includes(existing.status)) {
     const { error } = await supabase
       .from("deliveries")
       .update({
@@ -3923,7 +4173,7 @@ export async function deleteLead(leadId: string, adminName: string = "Super Admi
 }
 
 export async function deleteOrder(orderId: string, adminName: string = "Super Admin") {
-  const actor = await requireSuperAdmin();
+  const actor = await requireAnyPermission(["orders.edit", "admin.manage"]);
   adminName = actor.name || adminName;
   try {
     await supabase.from("payments").delete().eq("invoice_id", orderId);

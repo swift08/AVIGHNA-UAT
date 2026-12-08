@@ -758,6 +758,7 @@ export function ModuleWorkspace({
   );
   const [podDeliveredQty, setPodDeliveredQty] = useState("1");
   const [podRemainingQty, setPodRemainingQty] = useState("0");
+  const [podOrderPendingQty, setPodOrderPendingQty] = useState(1);
   const [podReceiverName, setPodReceiverName] = useState("");
   const [podReceiverPhone, setPodReceiverPhone] = useState("");
   const [podFailureReason, setPodFailureReason] = useState("Customer unavailable / door locked");
@@ -853,6 +854,9 @@ export function ModuleWorkspace({
   // Customers → Orders & Customer POs
   const [poSheetOpen, setPoSheetOpen] = useState(false);
   const [poSource, setPoSource] = useState<"customer_po" | "verbal">("customer_po");
+  const [poCompanyId, setPoCompanyId] = useState<CompanyId | "">(() =>
+    company === "all" ? "" : company,
+  );
   const [poCustomerId, setPoCustomerId] = useState("");
   const [poNumber, setPoNumber] = useState("");
   const [poDate, setPoDate] = useState("");
@@ -865,7 +869,9 @@ export function ModuleWorkspace({
       if (!current) return current;
       if (key === "customerName") {
         const matched = dbCustomers.find(
-          (customer) => customer.name.trim().toLowerCase() === value.trim().toLowerCase(),
+          (customer) =>
+            customer.company_id === poCompanyId &&
+            customer.name.trim().toLowerCase() === value.trim().toLowerCase(),
         );
         return {
           ...current,
@@ -883,6 +889,8 @@ export function ModuleWorkspace({
   const [poFieldsReady, setPoFieldsReady] = useState(false);
   const [poExtractHint, setPoExtractHint] = useState("");
   const [custProductId, setCustProductId] = useState("");
+  const [poProducts, setPoProducts] = useState<DBProduct[]>([]);
+  const [poProductsLoading, setPoProductsLoading] = useState(false);
   const [poQty, setPoQty] = useState("");
   const [poRate, setPoRate] = useState("");
   const [poGstRate, setPoGstRate] = useState<"18" | "5">("18");
@@ -891,6 +899,28 @@ export function ModuleWorkspace({
   const [proformaActionOrder, setProformaActionOrder] = useState<DBOrder | null>(null);
   const [proformaUtr, setProformaUtr] = useState("");
   const [proformaDate, setProformaDate] = useState(() => new Date().toISOString().split("T")[0] || "");
+
+  useEffect(() => {
+    if (!poSheetOpen || !poCompanyId) {
+      setPoProducts([]);
+      setPoProductsLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setPoProductsLoading(true);
+    void fetchProducts(poCompanyId)
+      .then((products) => {
+        if (!cancelled) {
+          setPoProducts(products.filter((product) => product.company_id === poCompanyId || product.company_id === "all"));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setPoProductsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [poSheetOpen, poCompanyId]);
 
   const reloadData = useCallback(() => {
     setLoading(true);
@@ -1908,10 +1938,11 @@ export function ModuleWorkspace({
         Number(selectedOrderProduct.on_hand ?? 0) - Number(selectedOrderProduct.reserved ?? 0),
       );
       if (qtyInBaseUnit > availableStock) {
-        toast.error("Insufficient stock", {
-          description: `Requested ${qtyInBaseUnit.toLocaleString("en-IN", { maximumFractionDigits: 3 })} ${baseUnit} exceeds available stock (${availableStock.toLocaleString("en-IN")} ${baseUnit}).`,
+        toast.message("Order will be recorded with a replenishment balance", {
+          description: `${availableStock.toLocaleString("en-IN")} ${baseUnit} available now; ${(
+            qtyInBaseUnit - availableStock
+          ).toLocaleString("en-IN", { maximumFractionDigits: 3 })} ${baseUnit} will remain to fulfill later.`,
         });
-        return;
       }
       orderEffectiveUnitPrice = basePrice * orderFactor;
       const subtotal = orderQty * orderEffectiveUnitPrice;
@@ -1967,9 +1998,14 @@ export function ModuleWorkspace({
           });
           return;
         }
-        toast.success("Order created from visit", {
-          description: `Order #${orderRes.orderId} booked for ${clientName}.`,
-        });
+        toast.success(
+          orderRes.shortage ? "Order created — stock replenishment needed" : "Order created from visit",
+          {
+            description: orderRes.shortage
+              ? `Order #${orderRes.orderId} is recorded for the full quantity; ${orderRes.shortageQty} ${visitOrderUnit} remain to fulfill.`
+              : `Order #${orderRes.orderId} booked for ${clientName}.`,
+          },
+        );
       }
 
       await scheduleFieldVisit({
@@ -2781,14 +2817,32 @@ export function ModuleWorkspace({
   };
 
   const handleOpenPodModal = (delivery: DBDelivery) => {
-    if (currentUser?.role !== "logistics") {
-      toast.error("Only the warehouse manager can submit proof.");
+    if (currentUser?.role !== "logistics" && !hasPermission("orders.approve") && !isSuperAdmin) {
+      toast.error("You do not have permission to record a delivery receipt.");
       return;
     }
     setSelectedDeliveryForPod(delivery);
     const ord = dbOrders.find((o) => o.id === delivery.order_id);
-    const parsedQty = ord ? parseFloat(ord.items_summary?.match(/(\d+)/)?.[1] || "1") : 1;
-    setPodDeliveredQty(String(parsedQty));
+    const orderedQty = Number(parseOrderItemsSummary(ord?.items_summary)?.quantity) || 1;
+    const deliveredBefore = dbDeliveries
+      .filter(
+        (row) =>
+          row.order_id === delivery.order_id &&
+          row.id !== delivery.id &&
+          ["Delivered", "Partially Delivered"].includes(row.status),
+      )
+      .reduce((sum, row) => {
+        const qty = Number(row.delivered_quantity);
+        if (Number.isFinite(qty) && qty > 0) return sum + qty;
+        return row.status === "Delivered" ? sum + orderedQty : sum;
+      }, 0);
+    const pendingQty = Math.max(0, orderedQty - deliveredBefore);
+    if (pendingQty <= 0) {
+      toast.message("This order has no quantity left to deliver.");
+      return;
+    }
+    setPodOrderPendingQty(pendingQty);
+    setPodDeliveredQty(String(pendingQty));
     setPodRemainingQty("0");
     setPodOutcome("Delivered");
     setPodReceiverName(ord?.contact_person || ord?.customer_name || "");
@@ -2836,8 +2890,8 @@ export function ModuleWorkspace({
 
   const handleSubmittingPod = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (currentUser?.role !== "logistics") {
-      toast.error("Only the assigned driver can submit proof of delivery.");
+    if (currentUser?.role !== "logistics" && !hasPermission("orders.approve") && !isSuperAdmin) {
+      toast.error("You do not have permission to record a delivery receipt.");
       return;
     }
     if (!selectedDeliveryForPod) return;
@@ -2851,6 +2905,12 @@ export function ModuleWorkspace({
     }
     const delQty = parseFloat(podDeliveredQty) || 0;
     const remQty = parseFloat(podRemainingQty) || 0;
+    if (podOutcome !== "Failed" && (!(delQty > 0) || delQty > podOrderPendingQty)) {
+      toast.error("Invalid delivery quantity", {
+        description: `Enter a delivered quantity up to the ${podOrderPendingQty} still pending for this order.`,
+      });
+      return;
+    }
     if (podOutcome !== "Failed") {
       const receiverError = missingRequired([
         { label: "Receiver name", value: podReceiverName },
@@ -3832,8 +3892,12 @@ export function ModuleWorkspace({
     setRaiseBatchOptions([]);
     setRaiseInvoiceModal(true);
     void fetchBatchOptionsForOrder(o).then((res) => {
-      setRaiseBatchOptions(res.batches);
-      if (res.batches.length === 1) setRaiseBatchId(res.batches[0]?.id || "");
+      const requiredQuantity = parseOrderItemsSummary(o.items_summary)?.quantity || 0;
+      const fullOrderBatches = res.batches.filter(
+        (batch) => Number(batch.quantity) >= requiredQuantity,
+      );
+      setRaiseBatchOptions(fullOrderBatches);
+      if (fullOrderBatches.length === 1) setRaiseBatchId(fullOrderBatches[0]?.id || "");
     });
   };
 
@@ -4355,7 +4419,12 @@ export function ModuleWorkspace({
               size="sm"
               variant="outline"
               className="h-8 text-xs font-bold gap-1.5"
-              onClick={() => setPoSheetOpen(true)}
+              onClick={() => {
+                setPoCompanyId(company === "all" ? "" : company);
+                setPoCustomerId("");
+                setCustProductId("");
+                setPoSheetOpen(true);
+              }}
             >
               <Upload className="size-3.5" />
               New Customer PO / Verbal Order
@@ -5824,7 +5893,9 @@ export function ModuleWorkspace({
                             {relatedOrder?.items_summary || "Commercial B2B Goods"}
                           </td>
                           <td className="text-xs font-semibold">
-                            {relatedOrder?.items_count || 1} units
+                            {Number(d.delivered_quantity) > 0
+                              ? `${d.delivered_quantity} delivered · ${Number(d.remaining_quantity) || 0} pending`
+                              : relatedOrder?.items_summary || `${relatedOrder?.items_count || 1} units`}
                           </td>
                           <td>
                             <span
@@ -7746,6 +7817,7 @@ export function ModuleWorkspace({
           const isWarehouse = currentUser?.role === "logistics";
           const canRelease =
             isWarehouse ||
+            isSupervisor ||
             isSuperAdmin ||
             hasPermission("logistics.deliver") ||
             hasPermission("logistics.dispatch");
@@ -7780,8 +7852,29 @@ export function ModuleWorkspace({
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
                 {warehouseOrders.map((order) => {
                   const inv = dbInvoices.find((i) => i.order_id === order.id);
+                  const orderLine = parseOrderItemsSummary(order.items_summary);
+                  const orderedQty = Number(orderLine?.quantity) || 0;
+                  const deliveredBefore = dbDeliveries
+                    .filter(
+                      (delivery) =>
+                        delivery.order_id === order.id &&
+                        ["Delivered", "Partially Delivered"].includes(delivery.status),
+                    )
+                    .reduce((sum, delivery) => {
+                      const deliveredQty = Number(delivery.delivered_quantity);
+                      if (Number.isFinite(deliveredQty) && deliveredQty > 0) return sum + deliveredQty;
+                      return delivery.status === "Delivered" ? sum + orderedQty : sum;
+                    }, 0);
+                  const remainingQty = Math.max(0, orderedQty - deliveredBefore);
                   const ready =
-                    order.status === "Ready to dispatch" || order.status === "Approved";
+                    order.status === "Ready to dispatch" ||
+                    order.status === "Approved" ||
+                    (order.status === "Partially Delivered" && remainingQty > 0);
+                  const activeDelivery = dbDeliveries.find(
+                    (delivery) =>
+                      delivery.order_id === order.id &&
+                      ["Queued", "Out for delivery"].includes(delivery.status),
+                  );
                   return (
                     <article
                       key={order.id}
@@ -7821,6 +7914,11 @@ export function ModuleWorkspace({
                             {order.delivery_address}
                           </p>
                         ) : null}
+                        {orderedQty > 0 && deliveredBefore > 0 ? (
+                          <p className="pt-1 border-t border-border/50 text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                            Delivered {deliveredBefore} of {orderedQty} ordered · {remainingQty} remaining
+                          </p>
+                        ) : null}
                       </div>
 
                       <div className="mt-auto space-y-2 pt-1">
@@ -7831,7 +7929,21 @@ export function ModuleWorkspace({
                             onClick={() => openWarehouseRelease(order)}
                           >
                             <Camera className="size-3.5" />
-                            Release with photo
+                            {order.status === "Partially Delivered" && remainingQty > 0
+                              ? `Release remaining qty (${remainingQty})`
+                              : "Release with photo"}
+                          </Button>
+                        ) : null}
+
+                        {(canSupervisorUpdate || isWarehouse) &&
+                        activeDelivery?.status === "Out for delivery" ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="w-full h-9 text-xs font-bold"
+                            onClick={() => handleOpenPodModal(activeDelivery)}
+                          >
+                            Record delivery receipt
                           </Button>
                         ) : null}
 
@@ -7839,8 +7951,6 @@ export function ModuleWorkspace({
                           <div className="grid grid-cols-2 gap-1.5">
                             {(
                               [
-                                ["Delivered", "Delivered"],
-                                ["Partially Delivered", "Partial"],
                                 ["Incomplete", "Incomplete"],
                                 ["Failed Delivery", "Failed"],
                               ] as const
@@ -13009,6 +13119,30 @@ export function ModuleWorkspace({
             )}
 
             {(() => {
+              const orderLine = parseOrderItemsSummary(selectedOrderForInvoice?.items_summary);
+              const product = orderLine
+                ? dbProducts.find(
+                    (item) => item.name.trim().toLowerCase() === orderLine.productName.toLowerCase(),
+                  )
+                : undefined;
+              const available = product
+                ? Math.max(0, Number(product.on_hand) - Number(product.reserved || 0))
+                : 0;
+              if (!orderLine || !product || available >= orderLine.quantity || raiseBatchOptions.length > 0) {
+                return null;
+              }
+              return (
+                <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-900 dark:text-amber-200">
+                  <p className="font-semibold">This order can be delivered in parts</p>
+                  <p className="mt-0.5">
+                    {available} {product.unit} are available for an order of {orderLine.quantity}{" "}
+                    {product.unit}. Raise the invoice, record the quantity delivered, then release the balance when stock arrives.
+                  </p>
+                </div>
+              );
+            })()}
+
+            {(() => {
               const total = Number(selectedOrderForInvoice?.total_amount) || 0;
               const gst = Number(selectedOrderForInvoice?.tax) || 0;
               const half = Math.round((gst / 2) * 100) / 100;
@@ -13280,9 +13414,7 @@ export function ModuleWorkspace({
                   type="button"
                   onClick={() => {
                     setPodOutcome("Delivered");
-                    const ord = dbOrders.find((o) => o.id === selectedDeliveryForPod?.order_id);
-                    const qty = ord ? parseFloat(ord.items_summary?.match(/(\d+)/)?.[1] || "1") : 1;
-                    setPodDeliveredQty(String(qty));
+                    setPodDeliveredQty(String(podOrderPendingQty));
                     setPodRemainingQty("0");
                   }}
                   className={`p-2.5 rounded-xl border text-xs font-bold flex flex-col items-center justify-center gap-1 transition-all cursor-pointer ${
@@ -13299,13 +13431,9 @@ export function ModuleWorkspace({
                   type="button"
                   onClick={() => {
                     setPodOutcome("Partially Delivered");
-                    const ord = dbOrders.find((o) => o.id === selectedDeliveryForPod?.order_id);
-                    const totalQty = ord
-                      ? parseFloat(ord.items_summary?.match(/(\d+)/)?.[1] || "10")
-                      : 10;
-                    const half = Math.max(1, Math.floor(totalQty / 2));
+                    const half = Math.max(1, Math.floor(podOrderPendingQty / 2));
                     setPodDeliveredQty(String(half));
-                    setPodRemainingQty(String(totalQty - half));
+                    setPodRemainingQty(String(Math.max(0, podOrderPendingQty - half)));
                   }}
                   className={`p-2.5 rounded-xl border text-xs font-bold flex flex-col items-center justify-center gap-1 transition-all cursor-pointer ${
                     podOutcome === "Partially Delivered"
@@ -13322,9 +13450,7 @@ export function ModuleWorkspace({
                   onClick={() => {
                     setPodOutcome("Failed");
                     setPodDeliveredQty("0");
-                    const ord = dbOrders.find((o) => o.id === selectedDeliveryForPod?.order_id);
-                    const qty = ord ? parseFloat(ord.items_summary?.match(/(\d+)/)?.[1] || "1") : 1;
-                    setPodRemainingQty(String(qty));
+                    setPodRemainingQty(String(podOrderPendingQty));
                   }}
                   className={`p-2.5 rounded-xl border text-xs font-bold flex flex-col items-center justify-center gap-1 transition-all cursor-pointer ${
                     podOutcome === "Failed"
@@ -13368,7 +13494,7 @@ export function ModuleWorkspace({
             {podOutcome === "Partially Delivered" && (
               <div className="p-3.5 rounded-xl border border-amber-500/30 bg-amber-500/10 space-y-3">
                 <p className="text-xs font-bold text-amber-800 dark:text-amber-300">
-                  Partial Quantity Breakdown & Return Goods
+                  Partial Delivery Quantity
                 </p>
                 <div className="grid grid-cols-2 gap-3">
                   <label className="drawer-field">
@@ -13377,20 +13503,17 @@ export function ModuleWorkspace({
                       type="number"
                       required
                       min="1"
+                      max={podOrderPendingQty}
                       value={podDeliveredQty}
                       onChange={(e) => {
                         const val = parseFloat(e.target.value) || 0;
                         setPodDeliveredQty(e.target.value);
-                        const ord = dbOrders.find((o) => o.id === selectedDeliveryForPod?.order_id);
-                        const total = ord
-                          ? parseFloat(ord.items_summary?.match(/(\d+)/)?.[1] || "10")
-                          : 10;
-                        setPodRemainingQty(String(Math.max(0, total - val)));
+                        setPodRemainingQty(String(Math.max(0, podOrderPendingQty - val)));
                       }}
                     />
                   </label>
                   <label className="drawer-field">
-                    Remaining / Returned Qty
+                    Pending for next delivery
                     <input
                       type="number"
                       readOnly
@@ -13400,12 +13523,12 @@ export function ModuleWorkspace({
                   </label>
                 </div>
                 <label className="drawer-field">
-                  Return-Goods Handling Notes *
+                  Partial delivery notes *
                   <input
                     required
                     value={podReturnNotes}
                     onChange={(e) => setPodReturnNotes(e.target.value)}
-                    placeholder="e.g. Warehouse storage full; 10 bags returning to central hub"
+                    placeholder="e.g. 5 Pouch pending until stock is replenished"
                   />
                 </label>
               </div>
@@ -13692,7 +13815,7 @@ export function ModuleWorkspace({
             <SheetDescription>
               {poSource === "customer_po"
                 ? "Upload the Customer PO. Review extracted details, click OK, then the order form appears."
-                : "Enter verbal order details below."}
+                : "Select the company for this order, then enter the verbal order details."}
             </SheetDescription>
           </SheetHeader>
           <form
@@ -13708,12 +13831,12 @@ export function ModuleWorkspace({
                 return;
               }
               const customer = dbCustomers.find((c) => c.id === poCustomerId);
-              const product = dbProducts.find((p) => p.id === custProductId);
+              const product = poProducts.find((p) => p.id === custProductId);
               const qty = Number(poQty);
               const rate = Number(poRate);
-              if (!customer || !product || !(qty > 0) || !(rate > 0)) {
+              if (!poCompanyId || !customer || !product || !(qty > 0) || !(rate > 0)) {
                 toast.error("Required fields missing", {
-                  description: "Pick customer and product, then enter quantity and rate.",
+                  description: "Select the company, customer and product, then enter quantity and rate.",
                 });
                 return;
               }
@@ -13732,7 +13855,7 @@ export function ModuleWorkspace({
                     file: poPdfFile,
                     title: `Customer PO ${poNumber.trim()} — ${customer.name}`,
                     category: "customer_po",
-                    companyId: customer.company_id as CompanyId,
+                    companyId: poCompanyId as CompanyId,
                     notes: poDate ? `PO date ${poDate}` : "",
                     uploadedBy: actorName,
                     uploadedByRole: currentUser?.role as RoleType,
@@ -13742,7 +13865,7 @@ export function ModuleWorkspace({
                 const subtotal = qty * rate;
                 const gst = Math.round(subtotal * Number(poGstRate)) / 100;
                 const res = await createOrder({
-                  companyId: customer.company_id,
+                  companyId: poCompanyId,
                   customerName: customer.name,
                   customerId: customer.id,
                   productId: product.id,
@@ -13768,10 +13891,16 @@ export function ModuleWorkspace({
                   },
                   actorName,
                 );
-                toast.success(`Order ${res.orderId} created`, {
-                  description: poNeedsProforma
-                    ? "Proforma is required: send it before raising the sales invoice."
-                    : "Raise the sales invoice from Accounts when ready.",
+                toast.success(
+                  res.shortage
+                    ? `Order ${res.orderId} created — stock replenishment needed`
+                    : `Order ${res.orderId} created`,
+                  {
+                    description: res.shortage
+                      ? `${res.shortageQty} ${product.unit} remain to fulfill. The order is recorded for the full quantity; approve it, then record partial deliveries as stock arrives.`
+                      : poNeedsProforma
+                        ? "Proforma is required: send it before raising the sales invoice."
+                        : "Raise the sales invoice from Accounts when ready.",
                 });
                 setPoSheetOpen(false);
                 setPoCustomerId("");
@@ -13814,13 +13943,44 @@ export function ModuleWorkspace({
               </select>
             </label>
 
+            <label className="drawer-field">
+              Company <span className="text-destructive">*</span>
+              <select
+                value={poCompanyId}
+                disabled={poReading || poSaving}
+                onChange={(e) => {
+                  const nextCompany = e.target.value as CompanyId | "";
+                  setPoCompanyId(nextCompany);
+                  setPoCustomerId("");
+                  setCustProductId("");
+                  setPoExtractDraft(null);
+                  setPoExtractEditing(false);
+                  setPoFieldsReady(false);
+                  setPoPdfFile(null);
+                  setPoNumber("");
+                  setPoDate("");
+                  setPoQty("");
+                  setPoRate("");
+                  setPoExtractHint("");
+                }}
+                required
+              >
+                <option value="">Select company…</option>
+                {companies.map((companyOption) => (
+                  <option key={companyOption.id} value={companyOption.id}>
+                    {companyOption.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+
             {poSource === "customer_po" && (
               <label className="drawer-field">
                 Upload Customer PO (PDF or photo) <span className="text-destructive">*</span>
                 <input
                   type="file"
                   accept="application/pdf,image/*"
-                  disabled={poReading}
+                  disabled={poReading || !poCompanyId}
                   onChange={async (e) => {
                     const file = e.target.files?.[0] || null;
                     e.target.value = "";
@@ -13841,9 +14001,14 @@ export function ModuleWorkspace({
                       const result = await readCustomerPoFromFile({
                         file,
                         actorRole: currentUser?.role as RoleType | undefined,
-                        companyId: company === "all" ? "asian" : company,
-                        products: dbProducts,
-                        customers: dbCustomers,
+                        companyId: poCompanyId as CompanyId,
+                        products: dbProducts.filter(
+                          (product) =>
+                            product.company_id === poCompanyId || product.company_id === "all",
+                        ),
+                        customers: dbCustomers.filter(
+                          (customer) => customer.company_id === poCompanyId,
+                        ),
                       });
                       setPoExtractDraft(result);
                     } catch (err) {
@@ -13863,6 +14028,10 @@ export function ModuleWorkspace({
                 ) : poPdfFile ? (
                   <span className="mt-1 block text-[11px] text-muted-foreground">
                     Attached: {poPdfFile.name}
+                  </span>
+                ) : !poCompanyId ? (
+                  <span className="mt-1 block text-[11px] text-muted-foreground">
+                    Select the company before uploading a PO.
                   </span>
                 ) : (
                   <span className="mt-1 block text-[11px] text-muted-foreground">
@@ -14104,14 +14273,7 @@ export function ModuleWorkspace({
                       if (draft.productName && !draft.productId) {
                         setPoSaving(true);
                         try {
-                          const targetCompany =
-                            customerId && dbCustomers.find((item) => item.id === customerId)
-                              ? dbCustomers.find((item) => item.id === customerId)!.company_id
-                              : company === "all"
-                                ? "asian"
-                                : company === "ganesh"
-                                  ? "ganesh"
-                                  : "asian";
+                          const targetCompany = poCompanyId || "asian";
                           const catalogProducts = await fetchProducts("all");
                           const normalizedName = draft.productName.trim().toLowerCase();
                           const existingProduct = catalogProducts.find(
@@ -14162,12 +14324,7 @@ export function ModuleWorkspace({
                       if (draft.needsCustomerCreate && draft.customerName.trim()) {
                         setPoSaving(true);
                         try {
-                          const companyId =
-                            company === "all"
-                              ? "asian"
-                              : company === "ganesh"
-                                ? "ganesh"
-                                : "asian";
+                          const companyId = poCompanyId || "asian";
                           const noteBits = [
                             draft.gstin ? `GSTIN: ${draft.gstin}` : "",
                             draft.website ? `Web: ${draft.website}` : "",
@@ -14297,11 +14454,13 @@ export function ModuleWorkspace({
                     <option value="">
                       {poSource === "customer_po" ? "Filled from PO…" : "Select customer…"}
                     </option>
-                    {dbCustomers.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
+                    {dbCustomers
+                      .filter((c) => c.company_id === poCompanyId)
+                      .map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
                   </select>
                 </label>
                 {poSource === "customer_po" && (
@@ -14329,15 +14488,29 @@ export function ModuleWorkspace({
                   Product <span className="text-destructive">*</span>
                   <select
                     value={custProductId}
-                    onChange={(e) => setCustProductId(e.target.value)}
+                    disabled={!poCompanyId || poProductsLoading}
+                    onChange={(e) => {
+                      const productId = e.target.value;
+                      setCustProductId(productId);
+                      if (poSource === "verbal") {
+                        const selectedProduct = poProducts.find((product) => product.id === productId);
+                        setPoRate(selectedProduct ? String(Number(selectedProduct.unit_price) || "") : "");
+                      }
+                    }}
                     required
                   >
                     <option value="">
-                      {poSource === "customer_po" ? "Filled from PO…" : "Select product…"}
+                      {poProductsLoading
+                        ? "Loading products…"
+                        : poProducts.length === 0
+                          ? "No products in this company catalog"
+                          : poSource === "customer_po"
+                            ? "Filled from PO…"
+                            : "Select product…"}
                     </option>
-                    {dbProducts.map((p) => (
+                    {poProducts.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.name} · {Number(p.on_hand)} {p.unit} in stock
+                        {p.name} · {money(Number(p.unit_price) || 0)} / {p.unit} · {Number(p.on_hand)} {p.unit} in stock
                       </option>
                     ))}
                   </select>
@@ -14369,6 +14542,11 @@ export function ModuleWorkspace({
                       onChange={(e) => setPoRate(e.target.value)}
                       required
                     />
+                    {poSource === "verbal" && (
+                      <span className="mt-1 block text-[11px] text-muted-foreground">
+                        Defaults to the product selling rate; you can change it if needed.
+                      </span>
+                    )}
                   </label>
                   <label className="drawer-field">
                     GST
@@ -14381,6 +14559,26 @@ export function ModuleWorkspace({
                     </select>
                   </label>
                 </div>
+                {(() => {
+                  const selectedProduct = poProducts.find((p) => p.id === custProductId);
+                  const available = selectedProduct
+                    ? Math.max(
+                        0,
+                        Number(selectedProduct.on_hand) - Number(selectedProduct.reserved || 0),
+                      )
+                    : 0;
+                  const requested = Number(poQty) || 0;
+                  if (!selectedProduct || requested <= available) return null;
+                  return (
+                    <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-900 dark:text-amber-200">
+                      <p className="font-semibold">Partial fulfillment is available</p>
+                      <p className="mt-0.5">
+                        {available} {selectedProduct.unit} in stock; {requested - available}{" "}
+                        {selectedProduct.unit} will remain for a later delivery after replenishment.
+                      </p>
+                    </div>
+                  );
+                })()}
                 <div className="rounded-lg border border-border bg-muted/20 p-3 text-xs space-y-1">
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">Taxable value</span>
