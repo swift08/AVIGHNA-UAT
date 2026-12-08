@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useState, useRef, useMemo } from "react";
+import { useCallback, useEffect, useState, useRef, useMemo, type ReactNode } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -77,7 +77,12 @@ import {
   ConversionFunnelBarChart,
   ProductCategoryCharts,
 } from "./analytics-charts";
-import { companies, money as moneyFormat, type CompanyId } from "@/lib/workspace-data";
+import {
+  companies,
+  money as moneyFormat,
+  supplierProductPreferences,
+  type CompanyId,
+} from "@/lib/workspace-data";
 import { type RoleType } from "@/lib/auth-service";
 import { uploadDocument } from "@/lib/documents-service";
 import { scopeForDriver } from "@/lib/driver-scope";
@@ -279,7 +284,13 @@ export function ModuleWorkspace({
   const { company, currentUser, hasPermission, workspaceQuery, setWorkspaceQuery } = useWorkspace();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("All statuses");
-  const [tab, setTab] = useState(module === "customers" ? "Orders & Customer POs" : "Overview");
+  const [tab, setTab] = useState(
+    module === "customers"
+      ? "Orders & Customer POs"
+      : module === "suppliers"
+        ? "Supplier POs"
+        : "Overview",
+  );
   // Payment collectors (sales) can see due/collection amounts on Accounts & Customers.
   const canViewAmounts =
     hasPermission("finance.view_amounts") ||
@@ -610,6 +621,7 @@ export function ModuleWorkspace({
     price: "250",
   });
   const [poModal, setPoModal] = useState(false);
+  const [viewPurchaseOrder, setViewPurchaseOrder] = useState<DBPurchaseOrder | null>(null);
   const [poSupplier, setPoSupplier] = useState("");
   const [poLines, setPoLines] = useState<PoLineDraft[]>(() => [newPoLine()]);
   const [poProductPdfs, setPoProductPdfs] = useState<
@@ -624,6 +636,92 @@ export function ModuleWorkspace({
   const [poPaymentTerms, setPoPaymentTerms] = useState("");
   const [poDeliveryTerms, setPoDeliveryTerms] = useState("");
   const [poDocTick, setPoDocTick] = useState(0);
+  const [poCatalogProducts, setPoCatalogProducts] = useState<DBProduct[]>([]);
+  const [poSupplierHistory, setPoSupplierHistory] = useState<DBPurchaseOrder[]>([]);
+  const [poCatalogLoading, setPoCatalogLoading] = useState(false);
+
+  useEffect(() => {
+    if (!poModal) return;
+    let cancelled = false;
+    setPoCatalogLoading(true);
+    void Promise.all([
+      fetchProducts(poCompany as CompanyId),
+      fetchPurchaseOrders(poCompany as CompanyId),
+    ])
+      .then(([products, history]) => {
+        if (cancelled) return;
+        setPoCatalogProducts(products.filter((product) => product.company_id === poCompany || product.company_id === "all"));
+        setPoSupplierHistory(history);
+      })
+      .finally(() => {
+        if (!cancelled) setPoCatalogLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [poModal, poCompany]);
+
+  const { poSupplierSortedProducts, poSupplierHistoryCount } = useMemo(() => {
+    const normalize = (value: string) =>
+      value
+        .toLowerCase()
+        .replace(/\b(limited|ltd|private|pvt|company|co)\b/g, " ")
+        .split(/[^a-z0-9]+/)
+        .filter(Boolean)
+        .map((part) => (part.length > 3 && part.endsWith("s") ? part.slice(0, -1) : part))
+        .join("");
+    const supplierKey = normalize(poSupplier.trim());
+    const matchingOrders = poSupplierHistory.filter(
+      (po) =>
+        po.company_id === poCompany &&
+        po.status !== "Rejected" &&
+        supplierKey &&
+        normalize(po.supplier_name) === supplierKey,
+    );
+    const referencePreference = supplierProductPreferences.find(
+      (preference) =>
+        preference.companyId === poCompany &&
+        preference.supplierNames.some((name) => normalize(name) === supplierKey),
+    );
+    const referenceProductOrder = new Map(
+      (referencePreference?.productNames || []).map((name, index) => [normalize(name), index]),
+    );
+    const historyByProduct = new Map<string, { count: number; latest: number }>();
+    for (const po of matchingOrders) {
+      const key = po.product_id || `name:${normalize(po.product_name)}`;
+      const previous = historyByProduct.get(key) || { count: 0, latest: 0 };
+      historyByProduct.set(key, {
+        count: previous.count + 1,
+        latest: Math.max(previous.latest, po.created_at ? new Date(po.created_at).getTime() || 0 : 0),
+      });
+    }
+    const rank = (product: DBProduct) => {
+      const byId = product.id ? historyByProduct.get(product.id) : undefined;
+      const byName = historyByProduct.get(`name:${normalize(product.name)}`);
+      return {
+        ...(byId || byName || { count: 0, latest: 0 }),
+        referenceIndex: referenceProductOrder.get(normalize(product.name)) ?? -1,
+      };
+    };
+    const sorted = [...poCatalogProducts].sort((a, b) => {
+      const aRank = rank(a);
+      const bRank = rank(b);
+      if (aRank.referenceIndex >= 0 || bRank.referenceIndex >= 0) {
+        if (aRank.referenceIndex < 0) return 1;
+        if (bRank.referenceIndex < 0) return -1;
+        if (aRank.referenceIndex !== bRank.referenceIndex) return aRank.referenceIndex - bRank.referenceIndex;
+      }
+      return bRank.count - aRank.count || bRank.latest - aRank.latest || a.name.localeCompare(b.name);
+    });
+    return {
+      poSupplierSortedProducts: sorted,
+      poSupplierHistoryCount: sorted.filter((product) => {
+        const productRank = rank(product);
+        return productRank.referenceIndex >= 0 || productRank.count > 0;
+      }).length,
+    };
+  }, [poCatalogProducts, poSupplierHistory, poSupplier, poCompany]);
+
   const poProductId = poLines.find((l) => l.key === poPdfPreviewLineKey)?.productId || poLines[0]?.productId || "";
   const poProduct = poLines.find((l) => l.key === poPdfPreviewLineKey)?.productName || poLines[0]?.productName || "";
 
@@ -2310,7 +2408,7 @@ export function ModuleWorkspace({
     }> = [];
     for (let i = 0; i < poLines.length; i++) {
       const line = poLines[i]!;
-      const catalog = dbProducts.find((p) => p.id === line.productId);
+      const catalog = poCatalogProducts.find((p) => p.id === line.productId);
       const unit = (line.isCustomUnit ? line.customUnit.trim() : line.unit) || catalog?.unit || "kg";
       const qty = parseFloat(line.quantity);
       const rate = parseFloat(line.price);
@@ -3833,6 +3931,14 @@ export function ModuleWorkspace({
     }
   }, [module, customerId, tab]);
 
+  // Suppliers land on purchase orders first and keep profiles available as the second tab.
+  useEffect(() => {
+    if (module !== "suppliers" || supplierId) return;
+    if (tab !== "Supplier POs" && tab !== "Supplier Profiles") {
+      setTab("Supplier POs");
+    }
+  }, [module, supplierId, tab]);
+
   // Prefill purchase order from supplier profile deep link.
   useEffect(() => {
     if (module !== "purchases") return;
@@ -4116,7 +4222,7 @@ export function ModuleWorkspace({
               ? ["Companies", "Users", "Fleet", "Roles", "Audit"]
               : ["Team logins"]
             : module === "suppliers"
-              ? ["Supplier Profiles", "Supplier POs"]
+              ? ["Supplier POs", "Supplier Profiles"]
               : module === "customers"
                 ? ["Orders & Customer POs", "Customer Profiles"]
                 : module === "accounts"
@@ -4156,7 +4262,7 @@ export function ModuleWorkspace({
                 (module === "administration" &&
                   tab === "Overview" &&
                   t === (isSuperAdmin ? "Companies" : "Team logins")) ||
-                (module === "suppliers" && tab === "Overview" && t === "Supplier Profiles") ||
+                (module === "suppliers" && tab === "Overview" && t === "Supplier POs") ||
                 (module === "customers" && tab === "Overview" && t === "Orders & Customer POs") ||
                 (module === "accounts" &&
                   (tab === "Overview" || tab === "Invoices & Receivables") &&
@@ -9349,7 +9455,12 @@ export function ModuleWorkspace({
                 className="flex flex-wrap items-center justify-between gap-4 border-t border-border px-6 py-5"
                 key={`${p.id}-${poDocTick}`}
               >
-                <div className="flex items-center gap-4 min-w-0">
+                <button
+                  type="button"
+                  className="flex min-w-0 flex-1 items-center gap-4 rounded-md text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  aria-label={`View full details for purchase order ${p.id}`}
+                  onClick={() => setViewPurchaseOrder(p)}
+                >
                   <Package className="text-primary shrink-0" size={20} />
                   <div className="min-w-0">
                     <p className="text-xs font-bold">{p.product_name}</p>
@@ -9435,7 +9546,7 @@ export function ModuleWorkspace({
                       );
                     })()}
                   </div>
-                </div>
+                </button>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className={`status ${statusClass}`}>{statusLabel}</span>
                   {received > 0 && (
@@ -12077,7 +12188,19 @@ export function ModuleWorkspace({
           <form onSubmit={(e) => void handleCreatePO(e)} className="mt-6 space-y-4 pb-12">
             <label className="drawer-field">
               Company (Invoice To)
-              <select value={poCompany} onChange={(e) => setPoCompany(e.target.value)}>
+              <select
+                value={poCompany}
+                onChange={(e) => {
+                  setPoCompany(e.target.value);
+                  setPoLines((current) => current.map((line) => ({
+                    ...line,
+                    productId: "",
+                    productName: "",
+                  })));
+                  setPoProductPdfs([]);
+                  setPoPdfPreviewLineKey(null);
+                }}
+              >
                 {companies.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name}
@@ -12190,12 +12313,13 @@ export function ModuleWorkspace({
                       </span>
                       <SearchableSelect
                         required
+                        disabled={poCatalogLoading}
                         value={line.productId}
-                        placeholder="Select product description…"
+                        placeholder={poCatalogLoading ? "Loading company products…" : "Select product description…"}
                         searchPlaceholder="Search product name or code…"
-                        emptyText="No matching catalog products"
+                        emptyText={poCatalogProducts.length === 0 ? "No catalog products for this company" : "No matching catalog products"}
                         onChange={(nextId) => {
-                          const matched = dbProducts.find((p) => p.id === nextId);
+                          const matched = poCatalogProducts.find((p) => p.id === nextId);
                           setPoPdfPreviewLineKey(line.key);
                           updatePoLine(line.key, {
                             productId: nextId,
@@ -12210,20 +12334,19 @@ export function ModuleWorkspace({
                           });
                           if (!matched) setPoProductPdfs([]);
                         }}
-                        options={dbProducts
-                          .filter(
-                            (p) =>
-                              Boolean(p.id) &&
-                              (poCompany === "all" ||
-                                p.company_id === poCompany ||
-                                p.company_id === "all"),
-                          )
+                        options={poSupplierSortedProducts
+                          .filter((p) => Boolean(p.id))
                           .map((p) => ({
                             value: p.id || "",
                             label: `${p.name} · ${p.code}`,
                             keywords: `${p.name} ${p.code} ${p.category || ""}`,
                           }))}
                       />
+                      {poSupplier.trim() && poSupplierHistoryCount > 0 && (
+                        <span className="mt-1 block text-[11px] text-muted-foreground">
+                          Products previously purchased from {poSupplier} for {companies.find((companyOption) => companyOption.id === poCompany)?.short || poCompany} are listed first.
+                        </span>
+                      )}
                     </div>
 
                     {line.productId &&
@@ -12394,6 +12517,123 @@ export function ModuleWorkspace({
                 : "Create purchase order"}
             </Button>
           </form>
+        </SheetContent>
+      </Sheet>
+
+      <Sheet
+        open={!!viewPurchaseOrder}
+        onOpenChange={(open) => {
+          if (!open) setViewPurchaseOrder(null);
+        }}
+      >
+        <SheetContent className="w-full overflow-y-auto pb-10 sm:!max-w-none">
+          {viewPurchaseOrder && (() => {
+            const po = viewPurchaseOrder;
+            const meta = parsePoNotes(po.notes);
+            const uploaded = getPurchaseOrderDocument(po.id);
+            const received = Number(po.received_quantity) || 0;
+            const remaining = poRemainingQuantity(po);
+            const paid = Number(po.paid_amount) || 0;
+            const payable = poPaymentRemaining(po);
+            const linkedProduct = dbProducts.find((product) => product.id === po.product_id);
+            const invoiceNumber = uploaded?.invoiceNumber || meta.invoiceNumber;
+            const invoiceDate = uploaded?.invoiceDate || meta.invoiceDate;
+            const invoiceAmount = uploaded?.invoiceAmount ?? meta.invoiceAmount;
+            const statusClass =
+              isPoPartiallyReceived(po) ? "warning" : po.status === "Received" ? "success" : po.status === "In transit" ? "warning" : "brand";
+            const Detail = ({ label, children }: { label: string; children: ReactNode }) => (
+              <div className="min-w-0 rounded-xl border border-border bg-card p-4">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{label}</p>
+                <div className="mt-1.5 break-words text-sm font-semibold text-foreground">{children || "—"}</div>
+              </div>
+            );
+            return (
+              <div className="mx-auto w-full max-w-6xl space-y-6">
+                <SheetHeader className="pr-12">
+                  <SheetTitle className="text-2xl">Purchase order #{po.id}</SheetTitle>
+                  <SheetDescription>
+                    Full order details · Created {po.created_at ? new Date(po.created_at).toLocaleDateString() : "date unavailable"}
+                  </SheetDescription>
+                </SheetHeader>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-muted/30 p-5">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-muted-foreground">Supplier</p>
+                    <h2 className="mt-1 text-lg font-bold">{po.supplier_name}</h2>
+                    <p className="mt-1 text-xs text-muted-foreground">Invoice to {companies.find((company) => company.id === po.company_id)?.name || po.company_id}</p>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className={`status ${statusClass}`}>{isPoPartiallyReceived(po) ? "Partially received" : po.status}</span>
+                    <Button size="sm" variant="outline" onClick={() => handleViewPurchaseOrder(po)}>
+                      <Eye className="mr-1.5 size-4" />
+                      {uploaded ? "Open PO document" : "Print purchase order"}
+                    </Button>
+                  </div>
+                </div>
+
+                <section className="space-y-3">
+                  <h3 className="text-sm font-bold">Product and order value</h3>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <Detail label="Product">{po.product_name}</Detail>
+                    <Detail label="Product code">{linkedProduct?.code}</Detail>
+                    <Detail label="Ordered">{`${po.quantity} ${po.unit}`}</Detail>
+                    <Detail label="Unit price">{money(Number(po.unit_price) || 0)}</Detail>
+                    <Detail label="Order total">{money(Number(po.total_amount) || 0)}</Detail>
+                    <Detail label="Quantity received">{`${received} ${po.unit}`}</Detail>
+                    <Detail label="Quantity remaining">{`${remaining} ${po.unit}`}</Detail>
+                    <Detail label="Expected delivery">{po.eta}</Detail>
+                  </div>
+                </section>
+
+                <section className="space-y-3">
+                  <h3 className="text-sm font-bold">Receiving and payment</h3>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <Detail label="Payment status">{poPaymentStatus(po)}</Detail>
+                    <Detail label="Paid to supplier">{money(paid)}</Detail>
+                    <Detail label="Payable remaining">{money(payable)}</Detail>
+                    <Detail label="Warehouse">{po.warehouse}</Detail>
+                  </div>
+                </section>
+
+                <section className="space-y-3">
+                  <h3 className="text-sm font-bold">Terms and references</h3>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Detail label="Mode / terms of payment">{meta.paymentTerms}</Detail>
+                    <Detail label="Terms of delivery">{meta.deliveryTerms}</Detail>
+                    <Detail label="Other references">{meta.otherReferences}</Detail>
+                    <Detail label="Remarks">{meta.remark || meta.text}</Detail>
+                  </div>
+                </section>
+
+                {(uploaded || meta.documentName || invoiceNumber || invoiceDate || invoiceAmount !== undefined) && (
+                  <section className="space-y-3">
+                    <h3 className="text-sm font-bold">Supplier invoice</h3>
+                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                      <Detail label="File">{uploaded?.name || meta.documentName}</Detail>
+                      <Detail label="Invoice number">{invoiceNumber}</Detail>
+                      <Detail label="Invoice date">{invoiceDate}</Detail>
+                      <Detail label="Invoice amount">{invoiceAmount !== undefined ? money(Number(invoiceAmount)) : undefined}</Detail>
+                    </div>
+                  </section>
+                )}
+
+                <div className="flex flex-wrap gap-2 border-t border-border pt-4">
+                  {po.status === "Requested" && (hasPermission("purchases.create") || isSuperAdmin) && (
+                    <Button onClick={() => { setViewPurchaseOrder(null); void handleMarkPoSent(po); }}>Mark sent to supplier</Button>
+                  )}
+                  {po.status === "In transit" && remaining > 0 && hasPermission("purchases.receive") && (
+                    <Button variant="outline" onClick={() => { setViewPurchaseOrder(null); openReceiveGoods(po); }}>Receive stock</Button>
+                  )}
+                  {received > 0 && payable > 0 && (hasPermission("purchases.receive") || hasPermission("payments.record") || isSuperAdmin) && (
+                    <Button variant="outline" onClick={() => { setViewPurchaseOrder(null); setSupplierPayPo(po); }}>Supplier payment</Button>
+                  )}
+                  {canEditPurchaseOrder(po) && (
+                    <Button variant="outline" onClick={() => { setViewPurchaseOrder(null); openEditPo(po); }}><Pencil className="mr-1.5 size-4" />Edit order</Button>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
         </SheetContent>
       </Sheet>
 

@@ -66,6 +66,120 @@ export const companies = [
   },
 ] as const;
 export type CompanyId = "all" | (typeof companies)[number]["id"];
+
+/** Supplier/product affinities transcribed from the supplied Tally purchase-history screenshots. */
+export const supplierProductPreferences: Array<{
+  companyId: Exclude<CompanyId, "all">;
+  supplierNames: string[];
+  productNames: string[];
+}> = [
+  {
+    companyId: "asian",
+    supplierNames: ["Gujarat Ambuja Export Limited", "Gujarat Ambuja Exports Ltd"],
+    productNames: [
+      "Dextrose Anhydrous (I.P Grade)",
+      "Dextrose Monohydrate",
+      "Liquid Glucose",
+      "Liquid Glucose (LG)",
+      "Liquid Glucose SFG",
+      "Maize Starch Powder (Food Grade)",
+      "Maltodextrine Powder",
+      "Sorbitol SOL IP",
+    ],
+  },
+  {
+    companyId: "asian",
+    supplierNames: ["Indras Agencies Private Limited", "Indras Agencies Pvt Ltd"],
+    productNames: [
+      "CHY-Max Powder Extra NB",
+      "Culture FD-DVS CHN-11 200U",
+      "Culture FD-DVS CHN-11 (50U)",
+      "Culture FD-DVS CHN 19 (50U)",
+      "Culture FD-DVS CHN-22 200U",
+      "Culture FD-DVS CHN-22 (50U)",
+      "Culture FD-DVS LHB-02 (50U)",
+      "Culture FD-DVS R-704 (50U)",
+      "Culture FD-DVS RST-776 200U",
+      "Culture FD-DVS ST-12 200U",
+      "Culture FD-DVS ST-12 (50U)",
+      "Culture FD-DVS ST-13 200U",
+      "Culture FD-DVS ST-13 (50U)",
+      "Culture FD-DVS ST-14 200U",
+      "Culture FD-DVS ST-14 (50U)",
+      "Culture FD-DVS ST-15 200U",
+      "Culture FD-DVS ST-15 (50U)",
+      "Culture FD-Yoflex Express 1.0 200U",
+      "FD DVS Culture ST-12 (500U)",
+      "FD DVS Culture ST-13 (500U)",
+    ],
+  },
+  {
+    companyId: "asian",
+    supplierNames: ["Isha Fine Chem"],
+    productNames: ["Dextrose Monohydrate", "Liquid Glucose (LG)"],
+  },
+  {
+    companyId: "asian",
+    supplierNames: ["Sri Sai Krupa Enterprises"],
+    productNames: [
+      "Dextrose Anhydrous (I.P Grade)",
+      "Dextrose Monohydrate",
+      "Glyceryl Mono Stearate",
+      "Liquid Glucose",
+      "Liquid Glucose SFG",
+      "Maize Starch B.P Grade",
+      "Maltodextrine Powder",
+      "Sorbitol SOL IP",
+    ],
+  },
+  {
+    companyId: "ganesh",
+    supplierNames: ["Gujarat Ambuja Exports Ltd", "Gujarat Ambuja Export Limited"],
+    productNames: [
+      "Dextrose Monohydrate",
+      "Liquid Glucose",
+      "Liquid Glucose 82% Solid",
+      "Maize Starch Powder (Food Grade)",
+      "Malto Dextrin Powder",
+    ],
+  },
+  {
+    companyId: "ganesh",
+    supplierNames: ["Doehler India Private Limited", "Doehler India Pvt Ltd"],
+    productNames: ["Flavour Vanilla 2525", "Flv. Pista 901157"],
+  },
+  {
+    companyId: "ganesh",
+    supplierNames: ["Chemi Dyes Corporation"],
+    productNames: ["Liquid Glucose"],
+  },
+  {
+    companyId: "ganesh",
+    supplierNames: ["Strategic Marketing and Research Team"],
+    productNames: ["Xtreme 06"],
+  },
+  {
+    companyId: "ganesh",
+    supplierNames: ["Technovision Analytical"],
+    productNames: ["Aqua Snap Total", "ETOUCH (Ensure Touch Luminometer)", "UltraSnap Swab"],
+  },
+  {
+    companyId: "avighna",
+    supplierNames: ["Camlin Fine Sciences Ltd", "Camlin Fine Sciences Limited"],
+    productNames: ["Essential 4001 Paneer Coagulant"],
+  },
+  {
+    companyId: "avighna",
+    supplierNames: ["Isha Fine Chem"],
+    productNames: ["Maize Starch Powder (Food Grade)"],
+  },
+  {
+    companyId: "atharva",
+    supplierNames: ["Molsyn Bioscience Private Limited", "Molsyn Bioscience Pvt Ltd"],
+    productNames: ["Mango Butter 120799"],
+  },
+];
+
 export type ThemeMode = "light" | "dark" | "system";
 export function resolveMode(mode: ThemeMode, systemDark: boolean) {
   return mode === "system" ? (systemDark ? "dark" : "light") : mode;
