@@ -20,6 +20,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { PageHeader } from "./page-header";
 import { useWorkspace } from "./workspace-provider";
 import { DocumentExtractReviewSheet } from "./document-extract-review";
 import { companies, type CompanyId } from "@/lib/workspace-data";
@@ -159,71 +160,32 @@ export function DocumentsWorkspace() {
   };
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-            Document Vault
-          </p>
-          <h1 className="text-2xl font-black tracking-tight text-foreground">Documents</h1>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            Upload → auto-read → confirm details. Purchase invoices also receive stock against a PO.
-            Record supplier and customer payments later on Accounts.
-          </p>
-        </div>
-        {uploadableCategories.length > 0 && (
-          <Button
-            size="sm"
-            className="h-9 gap-1.5 text-xs font-semibold cursor-pointer"
-            onClick={() => setUploadOpen(true)}
-          >
-            <Plus className="size-3.5" />
-            Upload Document
-          </Button>
-        )}
-      </div>
+    <main className="content page-chrome">
+      <PageHeader
+        title="Documents"
+        actions={
+          uploadableCategories.length > 0 ? (
+            <Button
+              size="sm"
+              className="h-9 gap-1.5 text-xs font-semibold cursor-pointer"
+              onClick={() => setUploadOpen(true)}
+            >
+              <Plus className="size-3.5" />
+              Upload
+            </Button>
+          ) : undefined
+        }
+      />
 
-      {/* Category tabs + Search */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setActiveCategory("all")}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-              activeCategory === "all"
-                ? "bg-primary text-primary-foreground"
-                : "bg-muted/60 text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            All ({docs.length})
-          </button>
-          {visibleCategories.map((cat) => {
-            const count = docs.filter((d) => d.category === cat.id).length;
-            return (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => setActiveCategory(cat.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                  activeCategory === cat.id
-                    ? "bg-primary text-primary-foreground"
-                    : "bg-muted/60 text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                {cat.shortLabel} ({count})
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="relative w-full sm:w-64">
+      <div className="inventory-filters">
+        <div className="inventory-search relative min-w-0">
           <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <input
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by title or filename..."
-            className="h-9 w-full rounded-lg border border-border bg-background pl-9 pr-8 text-xs font-medium focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+            placeholder="Search documents…"
+            className="inventory-search-input h-8 w-full rounded-md border border-border bg-background pl-9 pr-8 text-xs font-medium focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
           />
           {search && (
             <button
@@ -236,25 +198,38 @@ export function DocumentsWorkspace() {
             </button>
           )}
         </div>
+        <select
+          aria-label="Filter by category"
+          value={activeCategory}
+          onChange={(e) => setActiveCategory(e.target.value as DocumentCategory | "all")}
+          className="inventory-filter-select"
+        >
+          <option value="all">All ({docs.length})</option>
+          {visibleCategories.map((cat) => {
+            const count = docs.filter((d) => d.category === cat.id).length;
+            return (
+              <option key={cat.id} value={cat.id}>
+                {cat.shortLabel} ({count})
+              </option>
+            );
+          })}
+        </select>
       </div>
 
-      {/* Documents grid */}
       {loading ? (
-        <div className="rounded-xl border border-border bg-card p-10 text-center text-xs text-muted-foreground">
-          Loading documents...
-        </div>
+        <div className="panel p-8 text-center text-xs text-muted-foreground">Loading documents...</div>
       ) : filteredDocs.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-border bg-card/50 p-10 text-center space-y-2">
-          <FolderOpen className="size-8 mx-auto text-muted-foreground/60" />
+        <div className="panel p-8 text-center space-y-2">
+          <FolderOpen className="size-7 mx-auto text-muted-foreground/60" />
           <p className="text-sm font-bold text-foreground">No documents found</p>
           <p className="text-xs text-muted-foreground">
             {uploadableCategories.length > 0
-              ? 'Click "Upload Document" — we read the file and ask you to confirm the details.'
+              ? "Upload a file — we read it, then you confirm details."
               : "Documents shared with your role will appear here."}
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="module-grid inventory-grid">
           {filteredDocs.map((doc) => {
             const cat = DOCUMENT_CATEGORIES.find((c) => c.id === doc.category);
             const isPdf = doc.mime_type.includes("pdf") || doc.file_name.toLowerCase().endsWith(".pdf");
@@ -267,10 +242,7 @@ export function DocumentsWorkspace() {
               (currentUser?.name && doc.uploaded_by === currentUser.name);
 
             return (
-              <article
-                key={doc.id}
-                className="rounded-xl border border-border bg-card p-4 shadow-xs flex flex-col justify-between gap-3 hover:border-primary/50 transition-colors"
-              >
+              <article key={doc.id} className="panel module-item p-3.5 flex flex-col gap-2.5">
                 <div className="space-y-2">
                   <div className="flex items-start justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 rounded-full bg-primary/10 px-2.5 py-0.5 text-[10px] font-bold text-primary">
@@ -475,6 +447,6 @@ export function DocumentsWorkspace() {
           )}
         </SheetContent>
       </Sheet>
-    </div>
+    </main>
   );
 }

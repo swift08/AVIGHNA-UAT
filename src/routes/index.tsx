@@ -333,7 +333,6 @@ function Overview() {
         activeOrdersCount={activeOrdersCount}
         ordersTodayCount={todaysOrders.length}
         outForDeliveryCount={outForDeliveryCount}
-        leadsCount={dbLeads.length}
         leadsActiveCount={leadsActiveCount}
       />
     );

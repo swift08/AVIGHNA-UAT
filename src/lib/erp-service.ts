@@ -544,16 +544,28 @@ export async function createOrder(payload: {
 
     let customerId = payload.customerId;
     if (!customerId && payload.customerName.trim()) {
-      let lookup = supabase
-        .from("customers")
-        .select("id")
-        .ilike("name", payload.customerName.trim())
-        .limit(1);
+      const name = payload.customerName.trim();
+      let lookup = supabase.from("customers").select("id").ilike("name", name).limit(1);
       if (payload.companyId && payload.companyId !== "all") {
         lookup = lookup.eq("company_id", payload.companyId);
       }
       const { data: found } = await lookup;
       customerId = found?.[0]?.id;
+      // Order without a master row → create customer so they show under Customers.
+      if (!customerId) {
+        try {
+          const created = await createCustomer({
+            companyId: payload.companyId,
+            name,
+            contactPerson: payload.contactPerson || name,
+            address: payload.deliveryAddress,
+            creatorName: payload.creatorName,
+          });
+          customerId = created.id;
+        } catch (err) {
+          console.warn("createOrder: could not auto-create customer", err);
+        }
+      }
     }
 
     // Only orders priced below the catalog selling price (bar) need Super Admin approval.
@@ -2211,31 +2223,43 @@ export async function convertLeadToCustomer(
     // Ignore lead lookup error and fallback to direct customer creation
   }
 
-  // Check if a customer already exists with this name for the company
+  // Prefer phone match, then name — avoids maybeSingle blowing up on duplicate names.
   let cust: DBCustomer | null = null;
-  const { data: existingCust } = await supabase
-    .from("customers")
-    .select("*")
-    .eq("company_id", safeCompanyId)
-    .ilike("name", safeName)
-    .maybeSingle();
+  if (phone) {
+    const { data: byPhone } = await supabase
+      .from("customers")
+      .select("*")
+      .eq("company_id", safeCompanyId)
+      .eq("phone", phone)
+      .limit(1);
+    if (byPhone?.[0]) cust = byPhone[0] as DBCustomer;
+  }
+  if (!cust) {
+    const { data: byName } = await supabase
+      .from("customers")
+      .select("*")
+      .eq("company_id", safeCompanyId)
+      .ilike("name", safeName)
+      .limit(1);
+    if (byName?.[0]) cust = byName[0] as DBCustomer;
+  }
 
-  if (existingCust) {
+  if (cust) {
     const { data: updatedCust, error: updateErr } = await supabase
       .from("customers")
       .update({
-        contact_person: contactPerson || existingCust.contact_person,
-        phone: phone || existingCust.phone,
-        email: email || existingCust.email,
-        address: address || existingCust.address,
-        notes: notes || existingCust.notes,
+        contact_person: contactPerson || cust.contact_person,
+        phone: phone || cust.phone,
+        email: email || cust.email,
+        address: address || cust.address,
+        notes: notes || cust.notes,
         status: "Active",
       })
-      .eq("id", existingCust.id)
+      .eq("id", cust.id!)
       .select()
       .single();
     if (updateErr) throw updateErr;
-    cust = (updatedCust as DBCustomer) || (existingCust as DBCustomer);
+    cust = (updatedCust as DBCustomer) || cust;
   } else {
     const { data: newCust, error: custErr } = await supabase
       .from("customers")
@@ -2260,11 +2284,13 @@ export async function convertLeadToCustomer(
     cust = newCust as DBCustomer;
   }
 
-  // Mark lead converted and associate customer ID
-  await supabase
+  if (!cust?.id) throw new Error("Customer was not created during lead conversion.");
+
+  const { error: leadErr } = await supabase
     .from("leads")
     .update({ stage: "Converted", converted_customer_id: cust.id })
     .eq("id", leadId);
+  if (leadErr) throw leadErr;
 
   await logAudit({
     userName: convertedByName,

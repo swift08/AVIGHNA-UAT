@@ -16,7 +16,8 @@ import {
   Truck,
   Wallet,
 } from "lucide-react";
-import { money } from "@/lib/workspace-data";
+import { useWorkspace } from "@/components/workspace-provider";
+import { companies, money, type CompanyId } from "@/lib/workspace-data";
 import type { DBInvoice, DBProduct, DBPurchaseOrder } from "@/lib/erp-service";
 
 export type DeskRole = "supervisor" | "super_admin" | "sales" | "logistics";
@@ -49,14 +50,6 @@ type KpiItem = {
   tone: "danger" | "warn" | "ok" | "muted";
   to: string;
   search?: Record<string, string>;
-};
-
-type TimelineStep = {
-  id: string;
-  title: string;
-  detail: string;
-  done: boolean;
-  to: "/orders" | "/logistics" | "/purchases" | "/accounts" | "/leads" | "/field-visits" | "/inventory";
 };
 
 const DESK_META: Record<
@@ -150,7 +143,6 @@ export function SupervisorDesk({
   activeOrdersCount = 0,
   ordersTodayCount = 0,
   outForDeliveryCount = 0,
-  leadsCount = 0,
   leadsActiveCount = 0,
 }: {
   deskRole?: DeskRole;
@@ -169,15 +161,14 @@ export function SupervisorDesk({
   activeOrdersCount?: number;
   ordersTodayCount?: number;
   outForDeliveryCount?: number;
-  leadsCount?: number;
   leadsActiveCount?: number;
 }) {
+  const { company, setCompany } = useWorkspace();
   const meta = DESK_META[deskRole];
   const lowStockCount = lowStockProducts.length;
   const customerDueCount = pendingPaymentInvoices.length;
   const supplierDueCount = supplierPayablesDue.length;
   const inboundCount = inboundExpectedToday.length;
-  const paymentFollowUps = customerDueCount + (deskRole === "sales" ? 0 : supplierDueCount);
   const ordersPending = approvePendingCount || approvalsWaitingCount;
 
   let stockCritical = 0;
@@ -205,7 +196,7 @@ export function SupervisorDesk({
 
   const showInventory = deskRole === "supervisor" || deskRole === "super_admin";
   const showPayables = deskRole === "supervisor" || deskRole === "super_admin";
-  const showCash = deskRole !== "logistics";
+  const showCash = deskRole === "supervisor" || deskRole === "super_admin";
   const showAttentionHealth = deskRole === "supervisor" || deskRole === "super_admin";
   const showTripsGlance = deskRole === "logistics";
 
@@ -591,102 +582,6 @@ export function SupervisorDesk({
             },
           ];
 
-  const timeline: TimelineStep[] =
-    deskRole === "sales"
-      ? [
-          {
-            id: "book",
-            title: "Book / follow orders",
-            detail: `${activeOrdersCount} active`,
-            done: activeOrdersCount >= 0,
-            to: "/orders",
-          },
-          {
-            id: "approval",
-            title: "Waiting approval",
-            detail: approvalsWaitingCount === 0 ? "0 pending" : `${approvalsWaitingCount} pending`,
-            done: approvalsWaitingCount === 0,
-            to: "/orders",
-          },
-          {
-            id: "visits",
-            title: "Field visits",
-            detail: "Log today’s visits",
-            done: false,
-            to: "/field-visits",
-          },
-          {
-            id: "collect",
-            title: "Collect payments",
-            detail: customerDueCount === 0 ? "0 pending" : `${customerDueCount} pending`,
-            done: customerDueCount === 0,
-            to: "/accounts",
-          },
-        ]
-      : deskRole === "logistics"
-        ? [
-            {
-              id: "stage",
-              title: "Ready for warehouse",
-              detail:
-                pendingDispatchCount === 0
-                  ? "0 ready"
-                  : `${pendingDispatchCount} ready`,
-              done: pendingDispatchCount === 0,
-              to: "/logistics",
-            },
-            {
-              id: "dispatch",
-              title: "Release with photo",
-              detail:
-                outForDeliveryCount === 0
-                  ? "Mark Going for delivery"
-                  : `${outForDeliveryCount} going out`,
-              done: outForDeliveryCount === 0,
-              to: "/logistics",
-            },
-            {
-              id: "orders",
-              title: "Open orders",
-              detail: activeOrdersCount === 0 ? "0 open" : `${activeOrdersCount} open`,
-              done: activeOrdersCount === 0,
-              to: "/orders",
-            },
-          ]
-        : [
-            {
-              id: "approve",
-              title: "Process & approve orders",
-              detail: ordersPending === 0 ? "0 pending" : `${ordersPending} pending`,
-              done: ordersPending === 0,
-              to: "/orders",
-            },
-            {
-              id: "dispatch",
-              title: "Dispatch orders",
-              detail:
-                pendingDispatchCount === 0
-                  ? "0 orders"
-                  : `${pendingDispatchCount} order${pendingDispatchCount === 1 ? "" : "s"}`,
-              done: pendingDispatchCount === 0,
-              to: "/logistics",
-            },
-            {
-              id: "inbound",
-              title: "Receive inbound stock",
-              detail: inboundCount === 0 ? "0 expected" : `${inboundCount} expected`,
-              done: inboundCount === 0,
-              to: "/purchases",
-            },
-            {
-              id: "payments",
-              title: "Follow up payments",
-              detail: paymentFollowUps === 0 ? "0 pending" : `${paymentFollowUps} pending`,
-              done: paymentFollowUps === 0,
-              to: "/accounts",
-            },
-          ];
-
   return (
     <main className="content sd-ref">
       <header className="sd-ref-header">
@@ -698,19 +593,27 @@ export function SupervisorDesk({
           <p className="sd-ref-sub">{meta.subtitle}</p>
         </div>
         <div className="sd-ref-header-actions">
+          <label className="sd-ref-company">
+            <span className="sr-only">Operating company</span>
+            <select
+              value={company}
+              onChange={(e) => setCompany(e.target.value as CompanyId)}
+              className="sd-ref-company-select"
+              aria-label="Operating company"
+            >
+              <option value="all">All companies</option>
+              {companies.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.short}
+                </option>
+              ))}
+            </select>
+          </label>
           <button type="button" className="sd-ref-date" aria-label="Select date">
             <CalendarDays className="size-3.5 opacity-70" />
             <span>{formatShortDate()}</span>
             <ChevronDown className="size-3.5 opacity-60" />
           </button>
-          <Link to={meta.tasksTo} className="sd-ref-open-tasks">
-            {deskRole === "sales"
-              ? "Open orders"
-              : deskRole === "logistics"
-                ? "Open logistics"
-                : "Open tasks"}
-            <ArrowRight className="size-3.5" />
-          </Link>
         </div>
       </header>
 
@@ -829,37 +732,27 @@ export function SupervisorDesk({
       </div>
 
       <div className="sd-ref-bottom">
-        <section className="sd-ref-panel">
-          <div className="sd-ref-panel-head">
-            <div>
-              <h2>Today&apos;s operations</h2>
-              <p>Workflow for the day — progress, not just counts</p>
-            </div>
-            <Link
-              to={deskRole === "logistics" ? "/logistics" : "/orders"}
-              className="sd-ref-text-link"
-            >
-              {deskRole === "logistics" ? "View logistics" : "View all orders"}
-              <ArrowRight className="size-3.5" />
+        {deskRole === "sales" ? (
+          <div className="sd-ref-actions">
+            <Link to="/orders" search={{ openCreate: true }} className="btn-command-order">
+              Create Order
+            </Link>
+            <Link to="/inventory" className="sd-ref-action-link">
+              <Package className="size-4" />
+              Inventory
+              <ArrowRight className="size-3.5 ml-auto opacity-60" />
+            </Link>
+            <Link to="/documents" className="sd-ref-action-link">
+              <FileText className="size-4" />
+              Documents
+              <ArrowRight className="size-3.5 ml-auto opacity-60" />
             </Link>
           </div>
-          <ol className="sd-ref-timeline">
-            {timeline.map((step, index) => (
-              <li key={step.id} className={step.done ? "is-done" : "is-open"}>
-                <div className="sd-ref-timeline-rail" aria-hidden="true">
-                  <span className="sd-ref-timeline-dot">
-                    {step.done ? <Check className="size-3" /> : null}
-                  </span>
-                  {index < timeline.length - 1 ? <span className="sd-ref-timeline-line" /> : null}
-                </div>
-                <Link to={step.to} className="sd-ref-timeline-body">
-                  <p className="sd-ref-timeline-title">{step.title}</p>
-                  <p className="sd-ref-timeline-detail">{step.detail}</p>
-                </Link>
-              </li>
-            ))}
-          </ol>
-        </section>
+        ) : (
+          <Link to="/orders" search={{ openCreate: true }} className="btn-command-order">
+            Create Order
+          </Link>
+        )}
 
         {showInventory ? (
           <section className="sd-ref-panel">
@@ -901,7 +794,9 @@ export function SupervisorDesk({
               <ArrowRight className="size-3.5" />
             </Link>
           </section>
-        ) : showTripsGlance ? (
+        ) : null}
+
+        {showTripsGlance ? (
           <section className="sd-ref-panel">
             <div className="sd-ref-panel-head">
               <div>
@@ -933,50 +828,14 @@ export function SupervisorDesk({
               <ArrowRight className="size-3.5" />
             </Link>
           </section>
-        ) : (
-          <section className="sd-ref-panel">
-            <div className="sd-ref-panel-head">
-              <div>
-                <h2>Pipeline at a glance</h2>
-                <p>
-                  <strong>{leadsCount}</strong> active deals
-                </p>
-              </div>
-            </div>
-            <ul className="sd-ref-inv-legend">
-              <li>
-                <i className="tone-reorder" />
-                <span className="sd-ref-inv-label">In qualification</span>
-                <strong>{leadsActiveCount}</strong>
-              </li>
-              <li>
-                <i className="tone-healthy" />
-                <span className="sd-ref-inv-label">Total pipeline</span>
-                <strong>{leadsCount}</strong>
-              </li>
-              <li>
-                <i className="tone-low" />
-                <span className="sd-ref-inv-label">Orders today</span>
-                <strong>{ordersTodayCount}</strong>
-              </li>
-            </ul>
-            <Link to="/leads" className="sd-ref-text-link">
-              Open leads
-              <ArrowRight className="size-3.5" />
-            </Link>
-          </section>
-        )}
+        ) : null}
 
         {showCash ? (
           <section className="sd-ref-panel">
             <div className="sd-ref-panel-head">
               <div>
                 <h2>Cash flow snapshot</h2>
-                <p>
-                  {showPayables
-                    ? "Receivables and payables at a glance"
-                    : "Collections at a glance"}
-                </p>
+                <p>Receivables and payables at a glance</p>
               </div>
               <Activity className="size-4 text-muted-foreground opacity-70" aria-hidden="true" />
             </div>
@@ -992,34 +851,22 @@ export function SupervisorDesk({
                   </span>
                 </span>
               </Link>
-              {showPayables ? (
-                <Link to="/purchases" className="sd-ref-cash-row is-out">
-                  <span className="sd-ref-cash-icon" aria-hidden="true">
-                    <CircleDollarSign className="size-4" />
+              <Link to="/purchases" className="sd-ref-cash-row is-out">
+                <span className="sd-ref-cash-icon" aria-hidden="true">
+                  <CircleDollarSign className="size-4" />
+                </span>
+                <span className="sd-ref-cash-copy">
+                  <span className="sd-ref-cash-label">Payables (to pay)</span>
+                  <span className="sd-ref-cash-amount">
+                    {canSeeAmounts ? money(supplierPayableAmount) : `${supplierDueCount} due`}
                   </span>
-                  <span className="sd-ref-cash-copy">
-                    <span className="sd-ref-cash-label">Payables (to pay)</span>
-                    <span className="sd-ref-cash-amount">
-                      {canSeeAmounts
-                        ? money(supplierPayableAmount)
-                        : `${supplierDueCount} due`}
-                    </span>
-                  </span>
-                </Link>
-              ) : (
-                <Link to="/orders" className="sd-ref-cash-row is-in">
-                  <span className="sd-ref-cash-icon" aria-hidden="true">
-                    <ShoppingBag className="size-4" />
-                  </span>
-                  <span className="sd-ref-cash-copy">
-                    <span className="sd-ref-cash-label">Active orders</span>
-                    <span className="sd-ref-cash-amount">{activeOrdersCount}</span>
-                  </span>
-                </Link>
-              )}
+                </span>
+              </Link>
             </div>
           </section>
-        ) : (
+        ) : null}
+
+        {showTripsGlance ? (
           <section className="sd-ref-panel">
             <div className="sd-ref-panel-head">
               <div>
@@ -1048,7 +895,7 @@ export function SupervisorDesk({
               </Link>
             </div>
           </section>
-        )}
+        ) : null}
       </div>
     </main>
   );

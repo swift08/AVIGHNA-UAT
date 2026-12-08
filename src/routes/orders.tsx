@@ -7,13 +7,17 @@ export const Route = createFileRoute("/orders")({
     customer?: string | undefined;
     company?: string | undefined;
     notes?: string | undefined;
-    openCreate?: string | undefined;
+    openCreate?: boolean | undefined;
   } => ({
     customer: typeof search["customer"] === "string" ? (search["customer"] as string) : undefined,
     company: typeof search["company"] === "string" ? (search["company"] as string) : undefined,
     notes: typeof search["notes"] === "string" ? (search["notes"] as string) : undefined,
     openCreate:
-      search["openCreate"] === "true" || search["openCreate"] === true ? "true" : undefined,
+      search["openCreate"] === true ||
+      search["openCreate"] === "true" ||
+      search["openCreate"] === '"true"'
+        ? true
+        : undefined,
   }),
   head: () => ({
     meta: [

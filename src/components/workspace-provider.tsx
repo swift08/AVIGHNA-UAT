@@ -39,6 +39,8 @@ interface WorkspaceContextType {
   ) => Promise<{ success: boolean; message: string }>;
   hasPermission: (permission: string) => boolean;
   can: (permission: string) => boolean;
+  workspaceQuery: string;
+  setWorkspaceQuery: (query: string) => void;
 }
 
 const Context = createContext<WorkspaceContextType>({
@@ -54,12 +56,15 @@ const Context = createContext<WorkspaceContextType>({
   changePassword: async () => ({ success: false, message: "" }),
   hasPermission: () => false,
   can: () => false,
+  workspaceQuery: "",
+  setWorkspaceQuery: () => {},
 });
 
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [company, setCompany] = useState<CompanyId>("all");
   const [mode, setMode] = useState<ThemeMode>("light");
   const [ready, setReady] = useState(false);
+  const [workspaceQuery, setWorkspaceQuery] = useState("");
   // Never auto-login as owner — wait for Supabase session or explicit login.
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
 
@@ -350,6 +355,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         changePassword,
         hasPermission,
         can: hasPermission,
+        workspaceQuery,
+        setWorkspaceQuery,
       }}
     >
       {ready ? children : null}

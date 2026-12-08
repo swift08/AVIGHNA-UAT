@@ -260,6 +260,8 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
     logout,
     changePassword,
     hasPermission,
+    workspaceQuery,
+    setWorkspaceQuery,
   } = useWorkspace();
 
   const selected = companies.find((c) => c.id === company);
@@ -338,6 +340,10 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
     document.documentElement.classList.toggle("driver-mobile", Boolean(fieldMobileRole));
     return () => document.documentElement.classList.remove("driver-mobile");
   }, [fieldMobileRole]);
+
+  useEffect(() => {
+    setWorkspaceQuery("");
+  }, [path, setWorkspaceQuery]);
 
   useEffect(() => {
     const field = isFieldApp();
@@ -602,48 +608,64 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
             >
               {collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
             </Button>
-            <Button
-              variant="ghost"
-              onClick={() => setSearchOpen(true)}
-              className="topbar-search gap-3 px-0 text-xs font-medium text-muted-foreground"
-            >
-              <Search className="size-4" />
-              <span>Search your workspace...</span>
-              <kbd className="ml-16 rounded border border-border bg-background px-1.5 py-0.5 text-[11px] font-semibold">
-                ⌘ K
-              </kbd>
-            </Button>
+            {fieldMobileRole ? (
+              <label className="topbar-search-field">
+                <Search className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                <input
+                  type="search"
+                  value={workspaceQuery}
+                  onChange={(e) => setWorkspaceQuery(e.target.value)}
+                  placeholder="Search…"
+                  aria-label="Search"
+                  className="topbar-search-input"
+                />
+              </label>
+            ) : (
+              <Button
+                variant="ghost"
+                onClick={() => setSearchOpen(true)}
+                className="topbar-search gap-3 px-0 text-xs font-medium text-muted-foreground"
+              >
+                <Search className="size-4" />
+                <span>Search your workspace...</span>
+                <kbd className="ml-16 rounded border border-border bg-background px-1.5 py-0.5 text-[11px] font-semibold">
+                  ⌘ K
+                </kbd>
+              </Button>
+            )}
           </div>
           <div className="flex items-center gap-3">
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label="Appearance"
-                  title="Appearance"
-                  className="text-muted-foreground"
-                >
-                  {mode === "dark" ? <Moon /> : mode === "system" ? <Monitor /> : <Sun />}
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuLabel>Appearance</DropdownMenuLabel>
-                {(
-                  [
-                    { id: "light", name: "Light", icon: Sun },
-                    { id: "dark", name: "Dark", icon: Moon },
-                    { id: "system", name: "System", icon: Monitor },
-                  ] as const
-                ).map((m) => (
-                  <DropdownMenuItem key={m.id} onSelect={() => setMode(m.id as ThemeMode)}>
-                    <m.icon />
-                    {m.name}
-                    {mode === m.id && <Check className="ml-auto" />}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
+            {!fieldMobileRole && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Appearance"
+                    title="Appearance"
+                    className="text-muted-foreground"
+                  >
+                    {mode === "dark" ? <Moon /> : mode === "system" ? <Monitor /> : <Sun />}
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuLabel>Appearance</DropdownMenuLabel>
+                  {(
+                    [
+                      { id: "light", name: "Light", icon: Sun },
+                      { id: "dark", name: "Dark", icon: Moon },
+                      { id: "system", name: "System", icon: Monitor },
+                    ] as const
+                  ).map((m) => (
+                    <DropdownMenuItem key={m.id} onSelect={() => setMode(m.id as ThemeMode)}>
+                      <m.icon />
+                      {m.name}
+                      {mode === m.id && <Check className="ml-auto" />}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
             {(currentUser?.role === "super_admin" || hasPermission("*")) && (
               <SuperAdminUserActivityButton />
             )}
@@ -727,40 +749,28 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
             <>
               <Link to="/" className={`mobile-bottom-nav-item ${path === "/" ? "active" : ""}`}>
                 <LayoutDashboard className="size-4" />
-                <span>Overview</span>
+                <span>Home</span>
               </Link>
-              {hasPermission("leads.view") && (
+              {hasPermission("orders.view") && (
                 <Link
-                  to="/leads"
-                  className={`mobile-bottom-nav-item ${path === "/leads" ? "active" : ""}`}
+                  to="/orders"
+                  className={`mobile-bottom-nav-item ${
+                    path === "/orders" || path.startsWith("/orders/") ? "active" : ""
+                  }`}
                 >
-                  <Users className="size-4" />
-                  <span>Leads</span>
+                  <ShoppingBag className="size-4" />
+                  <span>Orders</span>
                 </Link>
               )}
               {currentUser?.role === "sales" && hasPermission("field_visits.view") && (
                 <Link
                   to="/field-visits"
                   className={`mobile-bottom-nav-item ${
-                    path === "/field-visits" ||
-                    path.startsWith("/field-visits/") ||
-                    path === "/orders" ||
-                    path.startsWith("/orders/")
-                      ? "active"
-                      : ""
+                    path === "/field-visits" || path.startsWith("/field-visits/") ? "active" : ""
                   }`}
                 >
                   <MapPin className="size-4" />
                   <span>Visits</span>
-                </Link>
-              )}
-              {currentUser?.role !== "sales" && hasPermission("orders.view") && (
-                <Link
-                  to="/orders"
-                  className={`mobile-bottom-nav-item ${path === "/orders" ? "active" : ""}`}
-                >
-                  <ShoppingBag className="size-4" />
-                  <span>Orders</span>
                 </Link>
               )}
               {currentUser?.role !== "sales" && hasPermission("inventory.view") && (
@@ -787,7 +797,16 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
                   className={`mobile-bottom-nav-item ${path === "/customers" || path.startsWith("/customers/") ? "active" : ""}`}
                 >
                   <Building2 className="size-4" />
-                  <span>Customers</span>
+                  <span>Receivables</span>
+                </Link>
+              )}
+              {currentUser.role === "sales" && hasPermission("tasks.view") && (
+                <Link
+                  to="/tasks"
+                  className={`mobile-bottom-nav-item ${path === "/tasks" ? "active" : ""}`}
+                >
+                  <ListTodo className="size-4" />
+                  <span>Work</span>
                 </Link>
               )}
             </>

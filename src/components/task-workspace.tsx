@@ -246,12 +246,9 @@ export function TaskWorkspace({ compact = false }: { compact?: boolean }) {
           </div>
         ) : (
           <div className="panel-head">
-            <div className="flex items-center gap-2">
-              <h2 className="panel-title">{isSuperAdmin ? "Team work" : "My work"}</h2>
-              <span className="rounded bg-secondary px-2 py-0.5 text-xs font-semibold text-muted-foreground">
-                {openCount}
-              </span>
-            </div>
+            <span className="rounded bg-secondary px-2 py-0.5 text-xs font-semibold text-muted-foreground">
+              {openCount} open
+            </span>
             {canAddTask && (
               <Button
                 size="sm"

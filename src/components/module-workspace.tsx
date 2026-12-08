@@ -244,7 +244,7 @@ export function ModuleWorkspace({
   const routerSearch = useRouterState({
     select: (s) => (s.location.search as Record<string, string>) || {},
   });
-  const { company, currentUser, hasPermission } = useWorkspace();
+  const { company, currentUser, hasPermission, workspaceQuery, setWorkspaceQuery } = useWorkspace();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("All statuses");
   const [tab, setTab] = useState("Overview");
@@ -302,7 +302,7 @@ export function ModuleWorkspace({
           customer: params.customerName,
           company: params.companyId || "asian",
           notes: params.notes || "",
-          openCreate: "true",
+          openCreate: true,
         } as unknown as Record<string, string>,
       });
     } catch {
@@ -503,6 +503,8 @@ export function ModuleWorkspace({
 
   // Inventory list search + product detail drawer
   const [inventorySearch, setInventorySearch] = useState("");
+  const [inventoryCategoryFilter, setInventoryCategoryFilter] = useState("all");
+  const [inventorySupplierFilter, setInventorySupplierFilter] = useState("all");
   const [inventoryStockFilter, setInventoryStockFilter] = useState<
     "in_stock" | "all" | "low" | "reorder" | "out"
   >(() => {
@@ -672,6 +674,10 @@ export function ModuleWorkspace({
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
   const [audioTimer, setAudioTimer] = useState(0);
   const [visitSalesFilter, setVisitSalesFilter] = useState("All");
+  const [visitPurposeFilter, setVisitPurposeFilter] = useState("All");
+  const [visitStatusFilter, setVisitStatusFilter] = useState<
+    "All" | "Completed" | "Scheduled" | "In Progress" | "Cancelled"
+  >("All");
   const [visitDateRange, setVisitDateRange] = useState<
     "all" | "today" | "5days" | "1month" | "custom"
   >("all");
@@ -924,8 +930,14 @@ export function ModuleWorkspace({
     return () => clearInterval(interval);
   }, [isRecording]);
 
+  const orderSearchTerm =
+    currentUser?.role === "sales" || currentUser?.role === "logistics"
+      ? workspaceQuery
+      : search;
   const rows = dbOrders.filter((o) => {
-    const matchesSearch = `${o.customer_name} ${o.id}`.toLowerCase().includes(search.toLowerCase());
+    const matchesSearch = `${o.customer_name} ${o.id}`
+      .toLowerCase()
+      .includes(orderSearchTerm.toLowerCase());
     const matchesStatus = status === "All statuses" || o.status === status;
     return matchesSearch && matchesStatus;
   });
@@ -934,7 +946,13 @@ export function ModuleWorkspace({
     orders: isFieldApp() && isSuperAdmin ? "Order approvals" : "Orders",
     tasks: "My work",
     leads: "Lead pipeline",
-    customers: selectedCustomerDetails?.name || (customerId ? "Customer profile" : "Customers"),
+    customers:
+      selectedCustomerDetails?.name ||
+      (customerId
+        ? "Customer profile"
+        : currentUser?.role === "sales"
+          ? "Receivables"
+          : "Customers"),
     suppliers: supplierId ? "Supplier profile" : "Suppliers",
     inventory: "Inventory intelligence",
     purchases: "Purchases",
@@ -1157,10 +1175,15 @@ export function ModuleWorkspace({
         );
       }
 
+      toast.success(`${cust.name} is now a customer`, {
+        description: "Open Customers to take orders or collect dues.",
+      });
       reloadData();
     } catch (err) {
       console.error("Failed to convert lead:", err);
-      alert(`Could not convert lead: ${err instanceof Error ? err.message : "Database error"}`);
+      toast.error("Could not convert lead", {
+        description: err instanceof Error ? err.message : "Database error",
+      });
     }
   };
 
@@ -3657,7 +3680,8 @@ export function ModuleWorkspace({
     if (module !== "purchases") return;
     const prefillSupplier = routerSearch?.["supplier"];
     const prefillCompany = routerSearch?.["company"];
-    const shouldOpen = routerSearch?.["openCreate"] === "true";
+    const shouldOpen =
+      routerSearch?.["openCreate"] === true || routerSearch?.["openCreate"] === "true";
     if (prefillCompany) setPoCompany(prefillCompany);
     if (prefillSupplier) setPoSupplier(prefillSupplier);
     if (shouldOpen) setPoModal(true);
@@ -3900,48 +3924,71 @@ export function ModuleWorkspace({
         />
       )}
 
-      {module !== "credit" &&
-      !(module === "customers" && (customerId || currentUser?.role === "sales")) &&
-      !(module === "suppliers" && supplierId) &&
-      module !== "field-visits" &&
-      module !== "leads" &&
-      !(module === "inventory" && (isSuperAdmin || isSupervisor)) ? (
+      {(() => {
+        const hideTabsForField =
+          currentUser?.role === "sales" || currentUser?.role === "logistics";
+
+        if (
+          module === "credit" ||
+          (module === "customers" && (customerId || currentUser?.role === "sales")) ||
+          (module === "suppliers" && supplierId) ||
+          module === "field-visits" ||
+          module === "leads" ||
+          (module === "inventory" && (isSuperAdmin || isSupervisor))
+        ) {
+          // Field app: no empty spacer under the page title.
+          if (hideTabsForField) return null;
+          return module === "customers" ||
+            module === "suppliers" ||
+            module === "field-visits" ||
+            module === "leads" ? (
+            <div className="mt-4" />
+          ) : (
+            <div className="mt-6" />
+          );
+        }
+
+        const moduleTabs =
+          module === "administration"
+            ? isSuperAdmin
+              ? ["Companies", "Users", "Fleet", "Roles", "Audit"]
+              : ["Team logins"]
+            : module === "suppliers"
+              ? ["Supplier Profiles", "Supplier POs"]
+              : module === "customers"
+                ? ["Orders & Customer POs", "Customer Profiles"]
+                : module === "accounts"
+                  ? isSalesCollector
+                    ? ["Payments due"]
+                    : [
+                        "All sections",
+                        "Payment collection",
+                        "Ready to invoice",
+                        "Dispatch & invoices",
+                      ]
+                  : module === "analytics"
+                    ? isSupervisor
+                      ? ["Floor overview", "Orders", "Inventory", "Logistics"]
+                      : isSuperAdmin
+                        ? [
+                            "Revenue Trends",
+                            "Company Comparison",
+                            "Product Performance",
+                            "Conversion Funnel",
+                          ]
+                        : isAccounts
+                          ? ["Receivables & payables"]
+                          : ["Revenue Trends"]
+                    : [];
+
+        if (hideTabsForField || moduleTabs.length === 0 || moduleTabs.length === 1) {
+          return null;
+        }
+
+        return (
         <div className="flex items-center justify-between gap-4 flex-wrap mt-1 mb-2 pb-3 border-b border-border/60">
           <div className="flex items-center gap-3 flex-wrap">
-            {(module === "administration"
-              ? isSuperAdmin
-                ? ["Companies", "Users", "Fleet", "Roles", "Audit"]
-                : ["Team logins"]
-              : module === "suppliers"
-                ? ["Supplier Profiles", "Supplier POs"]
-                : module === "customers"
-                  ? ["Orders & Customer POs", "Customer Profiles"]
-                  : module === "accounts"
-                    ? isSalesCollector
-                      ? ["Payments due"]
-                      : [
-                          "All sections",
-                          "Payment collection",
-                          "Ready to invoice",
-                          "Dispatch & invoices",
-                        ]
-                    : module === "analytics"
-                      ? isSupervisor
-                        ? ["Floor overview", "Orders", "Inventory", "Logistics"]
-                        : isSuperAdmin
-                          ? [
-                              "Revenue Trends",
-                              "Company Comparison",
-                              "Product Performance",
-                              "Conversion Funnel",
-                            ]
-                          : isAccounts
-                            ? ["Receivables & payables"]
-                            : ["Revenue Trends"]
-                      : module === "leads"
-                        ? []
-                        : ["Overview"]
-            ).map((t) => {
+            {moduleTabs.map((t) => {
               const isSelected =
                 tab === t ||
                 (module === "administration" &&
@@ -4035,43 +4082,56 @@ export function ModuleWorkspace({
             })}
           </div>
         </div>
-      ) : module === "customers" ||
-        module === "suppliers" ||
-        module === "field-visits" ||
-        module === "leads" ? (
-        <div className="mt-4" />
-      ) : (
-        <div className="mt-6" />
-      )}
+        );
+      })()}
 
       {module === "tasks" ? (
         <TaskWorkspace />
       ) : module === "orders" ? (
         <>
-          <div className="mb-5 flex flex-wrap items-center gap-3">
-            <div className="relative">
-              <Search className="absolute left-3 top-3 size-4 text-muted-foreground" />
-              <input
-                className="pl-10 text-xs"
-                aria-label="Search orders"
-                placeholder="Search orders or customers..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
+          {currentUser?.role === "sales" || currentUser?.role === "logistics" ? (
+            <div className="field-control-lane field-orders-toolbar">
+              <select
+                aria-label="Filter order status"
+                value={status}
+                onChange={(e) => setStatus(e.target.value)}
+                className="field-control min-w-0 flex-1 px-2.5"
+              >
+                <option>All statuses</option>
+                {Array.from(new Set(dbOrders.map((o) => o.status))).map((s) => (
+                  <option key={s}>{s}</option>
+                ))}
+              </select>
+              <span className="text-[11px] text-muted-foreground shrink-0">
+                {rows.length} orders
+              </span>
             </div>
-            <select
-              aria-label="Filter order status"
-              value={status}
-              onChange={(e) => setStatus(e.target.value)}
-              className="text-xs"
-            >
-              <option>All statuses</option>
-              {Array.from(new Set(dbOrders.map((o) => o.status))).map((s) => (
-                <option key={s}>{s}</option>
-              ))}
-            </select>
-            <span className="ml-auto text-xs text-muted-foreground">{rows.length} orders</span>
-          </div>
+          ) : (
+            <div className="mb-3 flex flex-wrap items-center gap-3">
+              <div className="relative min-w-0 flex-1">
+                <Search className="absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                <input
+                  className="pl-10 text-xs w-full"
+                  aria-label="Search orders"
+                  placeholder="Search orders or customers..."
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </div>
+              <select
+                aria-label="Filter order status"
+                value={status}
+                onChange={(e) => setStatus(e.target.value)}
+                className="text-xs"
+              >
+                <option>All statuses</option>
+                {Array.from(new Set(dbOrders.map((o) => o.status))).map((s) => (
+                  <option key={s}>{s}</option>
+                ))}
+              </select>
+              <span className="ml-auto text-xs text-muted-foreground">{rows.length} orders</span>
+            </div>
+          )}
           <section className="panel">
             <OrderTable
               rows={rows}
@@ -4079,7 +4139,9 @@ export function ModuleWorkspace({
               initialCustomerName={routerSearch?.["customer"]}
               initialCompanyId={routerSearch?.["company"]}
               initialNotes={routerSearch?.["notes"]}
-              openCreateOnMount={routerSearch?.["openCreate"] === "true"}
+              openCreateOnMount={
+                routerSearch?.["openCreate"] === true || routerSearch?.["openCreate"] === "true"
+              }
             />
           </section>
         </>
@@ -4474,16 +4536,39 @@ export function ModuleWorkspace({
         (() => {
           const inventoryDashboard =
             isSuperAdmin || isSupervisor || currentUser?.role === "accounts";
+          const isSalesInventory = currentUser?.role === "sales";
           const cleanInventoryCategory = (raw: string | undefined) =>
             String(raw || "")
               .replace(/\s*#ws:.*$/i, "")
               .trim() || "Uncategorized";
-          const inventoryQuery = inventorySearch.trim().toLowerCase();
+          const inventoryQuery = (
+            isSalesInventory ? workspaceQuery : inventorySearch
+          )
+            .trim()
+            .toLowerCase();
+          const suppliersByProduct = new Map<string, Set<string>>();
+          for (const po of dbPOs) {
+            const name = (po.supplier_name || "").trim();
+            if (!name) continue;
+            const keys = [po.product_id, po.product_name].filter(Boolean) as string[];
+            for (const key of keys) {
+              const set = suppliersByProduct.get(key) || new Set<string>();
+              set.add(name);
+              suppliersByProduct.set(key, set);
+            }
+          }
           const productMetrics = dbProducts.map((p) => {
             const total = p.on_hand;
             const outbound = outboundOrderedQuantity(dbOrders, p);
             const available = availableFromStock(total, outbound);
             const reorder = Number(p.reorder_level) || 0;
+            const suppliers = [
+              ...new Set([
+                ...(p.id ? suppliersByProduct.get(p.id) || [] : []),
+                ...(suppliersByProduct.get(p.name) || []),
+                ...(suppliersByProduct.get(p.code) || []),
+              ]),
+            ].sort((a, b) => a.localeCompare(b));
             return {
               product: p,
               total,
@@ -4495,6 +4580,7 @@ export function ModuleWorkspace({
               needsReorder: available < reorder,
               healthy: available >= reorder,
               category: cleanInventoryCategory(p.category),
+              suppliers,
             };
           });
           const kpiTotal = productMetrics.length;
@@ -4503,15 +4589,30 @@ export function ModuleWorkspace({
           const kpiReorder = productMetrics.filter((m) => m.needsReorder).length;
           const kpiOut = productMetrics.filter((m) => m.outOfStock).length;
           const kpiInStock = productMetrics.filter((m) => !m.outOfStock).length;
+          const inventoryCategories = [
+            ...new Set(productMetrics.map((m) => m.category).filter(Boolean)),
+          ].sort((a, b) => a.localeCompare(b));
+          const inventorySuppliers = [
+            ...new Set(productMetrics.flatMap((m) => m.suppliers)),
+          ].sort((a, b) => a.localeCompare(b));
           const searchedMetrics =
             inventoryQuery === ""
               ? productMetrics
               : productMetrics.filter((m) =>
-                  `${m.product.name} ${m.product.code} ${m.category}`
+                  `${m.product.name} ${m.product.code} ${m.category} ${m.suppliers.join(" ")}`
                     .toLowerCase()
                     .includes(inventoryQuery),
                 );
           const filteredMetrics = searchedMetrics.filter((m) => {
+            if (inventoryCategoryFilter !== "all" && m.category !== inventoryCategoryFilter) {
+              return false;
+            }
+            if (
+              inventorySupplierFilter !== "all" &&
+              !m.suppliers.some((s) => s === inventorySupplierFilter)
+            ) {
+              return false;
+            }
             if (inventoryStockFilter === "in_stock") return !m.outOfStock;
             if (inventoryStockFilter === "low") return m.lowStock;
             if (inventoryStockFilter === "reorder") return m.needsReorder;
@@ -4867,121 +4968,161 @@ export function ModuleWorkspace({
           }
 
           const filteredInventoryProducts = filteredMetrics.map((m) => m.product);
+          const inventoryFiltersActive =
+            Boolean(inventoryQuery) ||
+            inventoryCategoryFilter !== "all" ||
+            inventorySupplierFilter !== "all" ||
+            inventoryStockFilter !== "all";
+          const clearInventoryFilters = () => {
+            setInventorySearch("");
+            setWorkspaceQuery("");
+            setInventoryCategoryFilter("all");
+            setInventorySupplierFilter("all");
+            setInventoryStockFilter("all");
+          };
 
           return (
-            <div className="inventory-page">
-              <div className="inventory-toolbar mb-5 flex flex-wrap items-center justify-between gap-3">
-                <span className="inventory-toolbar-count text-xs text-muted-foreground">
-                  {inventoryQuery
-                    ? `${filteredInventoryProducts.length} of ${dbProducts.length} products`
-                    : `${dbProducts.length} inventory products tracked`}
-                </span>
-                <div className="inventory-toolbar-actions flex flex-wrap items-center gap-2 sm:gap-3">
-                  <div className="inventory-search relative w-full min-w-0 sm:w-64">
-                    <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-                    <input
-                      type="search"
-                      aria-label="Search inventory items"
-                      placeholder="Search items by name, code…"
-                      value={inventorySearch}
-                      onChange={(e) => setInventorySearch(e.target.value)}
-                      className="inventory-search-input h-8 w-full rounded-md border border-border bg-background pl-9 pr-8 text-xs font-medium focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
-                    />
-                    {inventorySearch && (
-                      <button
-                        type="button"
-                        aria-label="Clear inventory search"
-                        onClick={() => setInventorySearch("")}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                      >
-                        <X className="size-3.5" />
-                      </button>
-                    )}
-                  </div>
-                  {canMutateInventory && (
-                    <>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="inventory-toolbar-btn h-8 gap-1.5 text-xs font-semibold"
-                        onClick={() => {
-                          if (dbProducts.length > 0 && dbProducts[0]) {
-                            setInboundProductId(dbProducts[0].id || "");
-                            setInboundReorder(String(dbProducts[0].reorder_level || 20));
-                          }
-                          setInboundModal(true);
-                        }}
-                      >
-                        <Plus className="size-3.5" />
-                        <span className="inventory-btn-full">Inbound Stock</span>
-                        <span className="inventory-btn-short">Inbound</span>
-                      </Button>
-                      <CoaImportButton
-                        actorRole={currentUser?.role}
-                        actorName={currentUser?.name || "User"}
-                        defaultCompanyId={company}
-                        onImported={reloadData}
-                      />
-                      <label className="inline-flex">
-                        <input
-                          type="file"
-                          accept=".xls,.xlsx"
-                          className="hidden"
-                          onChange={async (e) => {
-                            const file = e.target.files?.[0];
-                            e.target.value = "";
-                            if (!file) return;
-                            try {
-                              const XLSX = await import("xlsx");
-                              const { parseTallyStockWorkbook } = await import(
-                                "@/lib/stock-excel-parser"
-                              );
-                              const buf = await file.arrayBuffer();
-                              const wb = XLSX.read(buf, { type: "array" });
-                              const fallbackCompany =
-                                company !== "all" ? company : "asian";
-                              const parsed = parseTallyStockWorkbook(wb, fallbackCompany);
-                              if (parsed.rows.length === 0) {
-                                toast.error("No stock items found in Excel", {
-                                  description:
-                                    "Expected Tally Stock Summary columns: Particulars, Quantity, Rate, Value.",
-                                });
-                                return;
-                              }
-                              const res = await importStockExcelRows(
-                                parsed.rows,
-                                currentUser?.name || "Admin",
-                              );
-                              toast.success("Stock Excel imported", {
-                                description: `${res.inserted} added, ${res.updated} updated from ${file.name}.`,
-                              });
-                              reloadData();
-                            } catch (err) {
-                              toast.error("Excel import failed", {
-                                description:
-                                  err instanceof Error ? err.message : "Could not parse file.",
-                              });
-                            }
-                          }}
-                        />
-                        <span className="inline-flex items-center justify-center whitespace-nowrap rounded-md border border-input bg-background px-3 h-8 gap-1.5 text-xs font-semibold shadow-xs hover:bg-accent hover:text-accent-foreground cursor-pointer">
-                          <Upload className="size-3.5" />
-                          <span className="inventory-btn-full">Import Excel</span>
-                          <span className="inventory-btn-short">Excel</span>
-                        </span>
-                      </label>
-                      <Button
-                        size="sm"
-                        className="inventory-toolbar-btn h-8 gap-1.5 text-xs font-semibold"
-                        onClick={() => setProdModal(true)}
-                      >
-                        <Plus className="size-3.5" />
-                        <span className="inventory-btn-full">Add Product</span>
-                        <span className="inventory-btn-short">Add</span>
-                      </Button>
-                    </>
-                  )}
+            <div className={`inventory-page ${isSalesInventory ? "inventory-page-sales" : ""}`}>
+              <div className="inventory-toolbar">
+                <div className="inventory-toolbar-meta">
+                  <span className="inventory-toolbar-count">
+                    {filteredInventoryProducts.length} of {dbProducts.length} products
+                  </span>
+                  {inventoryFiltersActive ? (
+                    <button
+                      type="button"
+                      className="inventory-clear-filters"
+                      onClick={clearInventoryFilters}
+                    >
+                      Clear filters
+                    </button>
+                  ) : null}
                 </div>
+
+                {isSalesInventory ? (
+                  <>
+                    <div
+                      className="field-control-lane field-control-chips"
+                      role="group"
+                      aria-label="Stock status"
+                    >
+                      {(
+                        [
+                          { id: "all" as const, label: "All" },
+                          { id: "in_stock" as const, label: "In stock" },
+                          { id: "low" as const, label: "Low" },
+                          { id: "reorder" as const, label: "Reorder" },
+                          { id: "out" as const, label: "Out" },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          className={`field-control field-chip ${
+                            inventoryStockFilter === opt.id ? "is-active" : ""
+                          }`}
+                          onClick={() => setInventoryStockFilter(opt.id)}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="field-control-lane">
+                      <select
+                        aria-label="Filter by category"
+                        value={inventoryCategoryFilter}
+                        onChange={(e) => setInventoryCategoryFilter(e.target.value)}
+                        className="field-control min-w-0 flex-1 px-2.5"
+                      >
+                        <option value="all">All categories</option>
+                        {inventoryCategories.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        aria-label="Filter by supplier"
+                        value={inventorySupplierFilter}
+                        onChange={(e) => setInventorySupplierFilter(e.target.value)}
+                        className="field-control min-w-0 flex-1 px-2.5"
+                      >
+                        <option value="all">All suppliers</option>
+                        {inventorySuppliers.map((s) => (
+                          <option key={s} value={s}>
+                            {s}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </>
+                ) : (
+                  <div className="inventory-toolbar-actions inventory-filters">
+                    <div className="inventory-search relative min-w-0">
+                      <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                      <input
+                        type="search"
+                        aria-label="Search inventory items"
+                        placeholder="Search name, code, supplier…"
+                        value={inventorySearch}
+                        onChange={(e) => setInventorySearch(e.target.value)}
+                        className="inventory-search-input"
+                      />
+                      {inventorySearch ? (
+                        <button
+                          type="button"
+                          aria-label="Clear inventory search"
+                          onClick={() => setInventorySearch("")}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                        >
+                          <X className="size-3.5" />
+                        </button>
+                      ) : null}
+                    </div>
+                    <select
+                      aria-label="Filter by supplier"
+                      value={inventorySupplierFilter}
+                      onChange={(e) => setInventorySupplierFilter(e.target.value)}
+                      className="inventory-filter-select"
+                    >
+                      <option value="all">All suppliers</option>
+                      {inventorySuppliers.map((s) => (
+                        <option key={s} value={s}>
+                          {s}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="Filter by category"
+                      value={inventoryCategoryFilter}
+                      onChange={(e) => setInventoryCategoryFilter(e.target.value)}
+                      className="inventory-filter-select"
+                    >
+                      <option value="all">All categories</option>
+                      {inventoryCategories.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="Filter by stock status"
+                      value={inventoryStockFilter}
+                      onChange={(e) =>
+                        setInventoryStockFilter(
+                          e.target.value as "in_stock" | "all" | "low" | "reorder" | "out",
+                        )
+                      }
+                      className="inventory-filter-select"
+                    >
+                      <option value="all">All stock</option>
+                      <option value="in_stock">In stock</option>
+                      <option value="low">Low stock</option>
+                      <option value="reorder">Needs reorder</option>
+                      <option value="out">Out of stock</option>
+                    </select>
+                  </div>
+                )}
               </div>
               <div className="module-grid inventory-grid">
                 {filteredInventoryProducts.map((p) => {
@@ -4990,92 +5131,49 @@ export function ModuleWorkspace({
                   const available = availableFromStock(totalStock, outbound);
                   return (
                     <article className="module-item inventory-card" key={p.code}>
-                      <div className="inventory-card-head flex items-start justify-between gap-2">
-                        <span className="inventory-card-icon flex size-10 shrink-0 items-center justify-center rounded-md bg-accent text-primary">
-                          <Package size={20} />
-                        </span>
-                        <div className="inventory-card-actions flex min-w-0 flex-wrap items-center justify-end gap-1.5 sm:gap-2">
-                          <span
-                            className={`status shrink-0 ${available < p.reorder_level ? "warning" : "success"}`}
-                          >
-                            {available < p.reorder_level ? "Low stock" : "Healthy"}
-                          </span>
-                          {canMutateInventory && (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="inventory-edit-btn h-7 px-2 text-xs font-semibold hover:border-primary/60 cursor-pointer"
-                              title="Edit on-hand stock and reorder level"
-                              onClick={() => openEditStock(p)}
+                      <div className="inventory-card-head">
+                        <div className="min-w-0 flex-1">
+                          <div className="inventory-card-top">
+                            <h2 className="inventory-card-name truncate">{p.name}</h2>
+                            <span
+                              className={`status shrink-0 ${available < p.reorder_level ? "warning" : "success"}`}
                             >
-                              <Pencil className="size-3 sm:mr-1" />
-                              <span className="inventory-edit-label">Edit Stock</span>
-                            </Button>
-                          )}
+                              {available < p.reorder_level ? "Low" : "OK"}
+                            </span>
+                          </div>
+                          <p className="inventory-card-meta truncate">
+                            {p.category} · {p.code}
+                            {canViewAmounts ? ` · ₹${p.unit_price}/${p.unit}` : ""}
+                            {" · "}Min {p.reorder_level} {p.unit}
+                          </p>
                         </div>
+                        {canMutateInventory && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="inventory-edit-btn h-7 w-7 shrink-0 p-0"
+                            title="Edit on-hand stock and reorder level"
+                            onClick={() => openEditStock(p)}
+                          >
+                            <Pencil className="size-3" />
+                            <span className="sr-only">Edit Stock</span>
+                          </Button>
+                        )}
                       </div>
-                      <p className="inventory-card-meta eyebrow mt-4 sm:mt-5 !text-[8px]">
-                        {p.category} · {p.code}
-                      </p>
-                      <h2 className="inventory-card-name mt-1.5 sm:mt-2 text-sm font-bold break-words">
-                        {p.name}
-                      </h2>
-                      {canViewAmounts && (
-                        <div className="inventory-card-prices mt-1.5 flex items-center gap-2 flex-wrap text-[11px]">
-                          <span className="font-semibold text-foreground">
-                            Selling: ₹{p.unit_price}/{p.unit}
-                          </span>
-                          <span className="text-muted-foreground/60">·</span>
-                          <span className="text-muted-foreground">
-                            Wholesale: ₹{p.wholesale_price || p.unit_price}/{p.unit}
-                          </span>
-                        </div>
-                      )}
-                      <div className="inventory-stock-grid mt-5 sm:mt-6 grid grid-cols-3 gap-2 border-t border-border pt-3 sm:pt-4">
+                      <div className="inventory-stock-grid">
                         {[
-                          { n: "Total", full: "Total Stock", v: totalStock },
-                          { n: "Outbound", full: "Outbound / Ordered", v: outbound },
-                          { n: "Available", full: "Available Stock", v: available },
+                          { n: "Total", v: totalStock },
+                          { n: "Out", v: outbound },
+                          { n: "Avail", v: available },
                         ].map((x) => (
-                          <div key={x.full} className="inventory-stock-cell min-w-0">
-                            <p className="inventory-stock-label text-xs font-semibold text-muted-foreground">
-                              <span className="inventory-stock-label-full">{x.full}</span>
-                              <span className="inventory-stock-label-short">{x.n}</span>
-                            </p>
-                            <p className="inventory-stock-value mt-1 text-lg font-bold">
+                          <div key={x.n} className="inventory-stock-cell">
+                            <p className="inventory-stock-label">{x.n}</p>
+                            <p className="inventory-stock-value">
                               {x.v}
-                              <span className="ml-1 text-xs font-normal text-muted-foreground">
-                                {p.unit}
-                              </span>
+                              <span>{p.unit}</span>
                             </p>
                           </div>
                         ))}
-                      </div>
-                      <progress
-                        className="stock-track mt-3 sm:mt-4 w-full"
-                        max={Math.max(totalStock, 1)}
-                        value={Math.max(available, 0)}
-                        aria-label={`${p.name} available stock`}
-                      />
-                      <div className="inventory-card-footer mt-3 sm:mt-4 pt-3 border-t border-border/70 flex items-center justify-between gap-2 text-xs">
-                        <span className="text-muted-foreground text-[11px] min-w-0">
-                          Min Reorder:{" "}
-                          <strong className="text-foreground">
-                            {p.reorder_level} {p.unit}
-                          </strong>
-                        </span>
-                        {canMutateInventory && (
-                          <button
-                            type="button"
-                            onClick={() => openEditStock(p)}
-                            className="inventory-footer-edit shrink-0 text-[11px] font-semibold text-primary hover:underline flex items-center gap-1 cursor-pointer"
-                            title={`Directly edit stock on hand for ${p.name}`}
-                          >
-                            <Pencil className="size-2.5" />
-                            <span className="inventory-footer-edit-full">Edit Stock Count</span>
-                            <span className="inventory-footer-edit-short">Edit</span>
-                          </button>
-                        )}
                       </div>
                       {p.id && (
                         <ProductBatchesPanel
@@ -5095,7 +5193,7 @@ export function ModuleWorkspace({
                 </p>
               ) : filteredInventoryProducts.length === 0 ? (
                 <p className="inventory-empty p-8 text-center text-muted-foreground text-sm">
-                  No products match “{inventorySearch.trim()}”.
+                  No products match these filters.
                 </p>
               ) : null}
             </div>
@@ -7686,7 +7784,7 @@ export function ModuleWorkspace({
             tab === "Log a visit"
               ? "field-visit-screen"
               : currentUser?.role === "sales"
-                ? "space-y-4"
+                ? "space-y-2"
                 : "space-y-6"
           }
         >
@@ -7873,25 +7971,10 @@ export function ModuleWorkspace({
                 )}
 
                 {visitPurpose === "Order booking" && currentUser?.role === "sales" && (
-                  <div className="mt-2 p-3 rounded-xl border border-primary/25 bg-primary/[0.04] text-xs space-y-2 animate-in fade-in">
-                    <p className="font-bold text-foreground flex items-center gap-1.5">
-                      <ShoppingBag className="size-3.5 text-primary" />
-                      Book order from this visit
-                    </p>
-                    <p className="text-[11px] text-muted-foreground leading-relaxed">
-                      Customer, company, and notes will be pre-filled in the order form.
-                    </p>
-                    <Button
-                      type="button"
-                      size="sm"
-                      onClick={handleCreateOrderFromVisit}
-                      disabled={visitOrderSubmitting}
-                      className="w-full h-9 text-xs font-bold gap-1.5 cursor-pointer"
-                    >
-                      <ShoppingBag className="size-3.5" />
-                      Save visit &amp; create order
-                    </Button>
-                  </div>
+                  <p className="mt-2 text-[11px] text-muted-foreground leading-relaxed">
+                    Use <strong className="text-foreground">Save visit &amp; create order</strong> below
+                    — customer, company, and notes will be pre-filled.
+                  </p>
                 )}
 
                 {visitPurpose === "Order booking" && currentUser?.role !== "sales" && (() => {
@@ -8392,20 +8475,25 @@ export function ModuleWorkspace({
                       ? "Save Visit & Book Order"
                       : "Save"}
                 </Button>
-                <Button
-                  onClick={handleCreateOrderFromVisit}
-                  variant={
-                    currentUser?.role === "sales" && visitPurpose === "Order booking"
-                      ? "default"
-                      : "outline"
-                  }
-                  className="w-full h-11 font-bold text-xs cursor-pointer"
-                >
-                  <ShoppingBag className="size-3.5 mr-1.5" />
-                  {currentUser?.role === "sales" && visitPurpose === "Order booking"
-                    ? "Save visit & create order"
-                    : "Create Order"}
-                </Button>
+                {currentUser?.role === "sales" && visitPurpose === "Order booking" ? (
+                  <Button
+                    onClick={handleCreateOrderFromVisit}
+                    disabled={visitOrderSubmitting}
+                    className="w-full h-11 font-bold text-xs cursor-pointer"
+                  >
+                    <ShoppingBag className="size-3.5 mr-1.5" />
+                    Save visit &amp; create order
+                  </Button>
+                ) : currentUser?.role !== "sales" ? (
+                  <Button
+                    onClick={handleCreateOrderFromVisit}
+                    variant="outline"
+                    className="w-full h-11 font-bold text-xs cursor-pointer"
+                  >
+                    <ShoppingBag className="size-3.5 mr-1.5" />
+                    Create Order
+                  </Button>
+                ) : null}
                 <Button
                   variant="ghost"
                   onClick={() => {
@@ -8441,33 +8529,66 @@ export function ModuleWorkspace({
                   const raw = v.scheduled_date || v.created_at || "";
                   return String(raw).slice(0, 10);
                 };
-                const dateFilteredVisits = !canViewAllFieldVisits
-                  ? visibleFieldVisits
-                  : visibleFieldVisits.filter((v) => {
-                      if (visitDateRange === "all") return true;
-                      const key = visitDayKey(v);
-                      if (!key || key.length < 10) return false;
-                      const end = todayKey();
-                      if (visitDateRange === "today") return key === end;
-                      if (visitDateRange === "5days") {
-                        return key >= shiftDayKey(4) && key <= end;
-                      }
-                      if (visitDateRange === "1month") {
-                        return key >= shiftDayKey(29) && key <= end;
-                      }
-                      // Custom: wait until at least one bound is set
-                      if (!visitCustomFrom && !visitCustomTo) return true;
-                      const from = visitCustomFrom || "0000-01-01";
-                      const to = visitCustomTo || "9999-12-31";
-                      return key >= from && key <= to;
-                    });
+                const dateFilteredVisits = visibleFieldVisits.filter((v) => {
+                  if (visitDateRange === "all") return true;
+                  const key = visitDayKey(v);
+                  if (!key || key.length < 10) return false;
+                  const end = todayKey();
+                  if (visitDateRange === "today") return key === end;
+                  if (visitDateRange === "5days") {
+                    return key >= shiftDayKey(4) && key <= end;
+                  }
+                  if (visitDateRange === "1month") {
+                    return key >= shiftDayKey(29) && key <= end;
+                  }
+                  if (!visitCustomFrom && !visitCustomTo) return true;
+                  const from = visitCustomFrom || "0000-01-01";
+                  const to = visitCustomTo || "9999-12-31";
+                  return key >= from && key <= to;
+                });
+                const visitSearchTerm = workspaceQuery.trim().toLowerCase();
+                const purposeOptions = Array.from(
+                  new Set(
+                    visibleFieldVisits
+                      .map((v) => v.purpose)
+                      .filter((p): p is string => Boolean(p && p.trim())),
+                  ),
+                ).sort((a, b) => a.localeCompare(b));
                 const filteredVisits = dateFilteredVisits.filter((v) => {
-                  if (!canViewAllFieldVisits || visitSalesFilter === "All") return true;
-                  const fLower = visitSalesFilter.toLowerCase();
-                  return (
-                    (v.assigned_to_name && v.assigned_to_name.toLowerCase().includes(fLower)) ||
-                    (v.creator_name && v.creator_name.toLowerCase().includes(fLower))
-                  );
+                  if (canViewAllFieldVisits && visitSalesFilter !== "All") {
+                    const fLower = visitSalesFilter.toLowerCase();
+                    const matchesOfficer =
+                      (v.assigned_to_name &&
+                        v.assigned_to_name.toLowerCase().includes(fLower)) ||
+                      (v.creator_name && v.creator_name.toLowerCase().includes(fLower));
+                    if (!matchesOfficer) return false;
+                  }
+                  if (visitPurposeFilter !== "All" && v.purpose !== visitPurposeFilter) {
+                    return false;
+                  }
+                  if (visitStatusFilter !== "All" && v.status !== visitStatusFilter) {
+                    return false;
+                  }
+                  if (!visitSearchTerm) return true;
+                  const companyLabel =
+                    companies.find((c) => c.id === v.company_id)?.short ||
+                    companies.find((c) => c.id === v.company_id)?.name ||
+                    "";
+                  const haystack = [
+                    v.customer_name,
+                    v.purpose,
+                    v.status,
+                    v.scheduled_date,
+                    v.scheduled_time,
+                    v.outcome_notes,
+                    v.assigned_to_name,
+                    v.creator_name,
+                    companyLabel,
+                  ]
+                    .filter(Boolean)
+                    .join(" ")
+                    .toLowerCase();
+                  return haystack.includes(visitSearchTerm);
                 });
                 const completedCount = visibleFieldVisits.filter(
                   (v) => v.status === "Completed",
@@ -8476,113 +8597,98 @@ export function ModuleWorkspace({
                 const voiceCount = visibleFieldVisits.filter((v) => v.voice_recording_path).length;
                 const visitFiltersActive =
                   visitSalesFilter !== "All" ||
+                  visitPurposeFilter !== "All" ||
+                  visitStatusFilter !== "All" ||
+                  visitSearchTerm.length > 0 ||
                   visitDateRange !== "all" ||
                   Boolean(visitCustomFrom || visitCustomTo);
                 const resetVisitFilters = () => {
                   setVisitSalesFilter("All");
+                  setVisitPurposeFilter("All");
+                  setVisitStatusFilter("All");
+                  setWorkspaceQuery("");
                   setVisitDateRange("all");
                   setVisitCustomFrom("");
                   setVisitCustomTo("");
                 };
 
                 return (
-                  <div className={`space-y-4 ${isSalesVisits ? "sales-visits-compact" : ""}`}>
-                    {isSalesVisits && (
-                      <div className="grid grid-cols-2 gap-3">
-                        <Button
-                          type="button"
-                          onClick={() => setTab("Log a visit")}
-                          className="h-14 gap-2 text-sm font-bold shadow-xs cursor-pointer"
-                        >
-                          <MapPin className="size-4 shrink-0" />
-                          Log Visit
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          onClick={() =>
-                            navigateToCreateOrder({
-                              companyId: visitFirm || (company !== "all" ? company : undefined),
-                              customerName: visitSelectedCustomer || undefined,
-                            })
-                          }
-                          className="h-14 gap-2 text-sm font-bold shadow-xs cursor-pointer"
-                        >
-                          <ShoppingBag className="size-4 shrink-0" />
-                          Create Order
-                        </Button>
+                  <div className={isSalesVisits ? "sales-visits-compact" : "space-y-3"}>
+                    {isSalesVisits ? (
+                      <div
+                        className="sd-ref-kpis"
+                        style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}
+                      >
+                        <div className="sd-ref-kpi">
+                          <p className="sd-ref-kpi-value">{visibleFieldVisits.length}</p>
+                          <p className="sd-ref-kpi-label">Total</p>
+                        </div>
+                        <div className="sd-ref-kpi">
+                          <p className="sd-ref-kpi-value">{completedCount}</p>
+                          <p className="sd-ref-kpi-label">Done</p>
+                        </div>
+                        <div className="sd-ref-kpi">
+                          <p className="sd-ref-kpi-value">{gpsCount}</p>
+                          <p className="sd-ref-kpi-label">GPS</p>
+                        </div>
+                        <div className="sd-ref-kpi">
+                          <p className="sd-ref-kpi-value">{voiceCount}</p>
+                          <p className="sd-ref-kpi-label">Voice</p>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                        <div className="p-4 rounded-xl border border-border bg-card shadow-2xs">
+                          <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block">
+                            Total Visits
+                          </span>
+                          <p className="text-xl font-black text-foreground mt-1">
+                            {visibleFieldVisits.length}
+                          </p>
+                        </div>
+                        <div className="p-4 rounded-xl border border-border bg-card shadow-2xs">
+                          <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block">
+                            Completed
+                          </span>
+                          <p className="text-xl font-black text-emerald-600 dark:text-emerald-400 mt-1">
+                            {completedCount}
+                          </p>
+                        </div>
+                        <div className="p-4 rounded-xl border border-border bg-card shadow-2xs">
+                          <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block">
+                            GPS
+                          </span>
+                          <p className="text-xl font-black text-primary mt-1">{gpsCount}</p>
+                        </div>
+                        <div className="p-4 rounded-xl border border-border bg-card shadow-2xs">
+                          <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block">
+                            Voice
+                          </span>
+                          <p className="text-xl font-black text-purple-600 dark:text-purple-400 mt-1">
+                            {voiceCount}
+                          </p>
+                        </div>
                       </div>
                     )}
-                    {/* Summary KPIs — compact strip for sales */}
-                    <div
-                      className={
-                        isSalesVisits
-                          ? "flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-lg border border-border bg-card px-3 py-2 text-[11px]"
-                          : "grid grid-cols-2 sm:grid-cols-4 gap-3"
-                      }
-                    >
-                      {isSalesVisits ? (
-                        <>
-                          <span className="text-muted-foreground">
-                            Total{" "}
-                            <strong className="text-foreground">{visibleFieldVisits.length}</strong>
-                          </span>
-                          <span className="text-muted-foreground">
-                            Done{" "}
-                            <strong className="text-emerald-600 dark:text-emerald-400">
-                              {completedCount}
-                            </strong>
-                          </span>
-                          <span className="text-muted-foreground">
-                            GPS <strong className="text-primary">{gpsCount}</strong>
-                          </span>
-                          <span className="text-muted-foreground">
-                            Voice{" "}
-                            <strong className="text-purple-600 dark:text-purple-400">
-                              {voiceCount}
-                            </strong>
-                          </span>
-                        </>
-                      ) : (
-                        <>
-                          <div className="p-4 rounded-xl border border-border bg-card shadow-2xs">
-                            <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block">
-                              Total Visits
-                            </span>
-                            <p className="text-xl font-black text-foreground mt-1">
-                              {visibleFieldVisits.length}
-                            </p>
-                          </div>
-                          <div className="p-4 rounded-xl border border-border bg-card shadow-2xs">
-                            <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block">
-                              Completed
-                            </span>
-                            <p className="text-xl font-black text-emerald-600 dark:text-emerald-400 mt-1">
-                              {completedCount}
-                            </p>
-                          </div>
-                          <div className="p-4 rounded-xl border border-border bg-card shadow-2xs">
-                            <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block">
-                              GPS
-                            </span>
-                            <p className="text-xl font-black text-primary mt-1">{gpsCount}</p>
-                          </div>
-                          <div className="p-4 rounded-xl border border-border bg-card shadow-2xs">
-                            <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block">
-                              Voice
-                            </span>
-                            <p className="text-xl font-black text-purple-600 dark:text-purple-400 mt-1">
-                              {voiceCount}
-                            </p>
-                          </div>
-                        </>
-                      )}
-                    </div>
 
-                    <div className="space-y-3">
+                    {isSalesVisits ? (
+                      <Button
+                        type="button"
+                        onClick={() => setTab("Log a visit")}
+                        className="btn-command-order w-full"
+                      >
+                        <MapPin className="size-4 shrink-0" />
+                        Log Visit
+                      </Button>
+                    ) : (
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                        <h3 className="text-sm font-bold text-foreground">Visits</h3>
-                        {canLogFieldVisit && !isSalesVisits && (
+                        <div className="min-w-0">
+                          <h3 className="text-sm font-bold text-foreground">Visit history</h3>
+                          <p className="text-[11px] text-muted-foreground mt-0.5">
+                            Showing {filteredVisits.length} of {visibleFieldVisits.length}
+                          </p>
+                        </div>
+                        {canLogFieldVisit ? (
                           <Button
                             size="sm"
                             onClick={() => setTab("Log a visit")}
@@ -8591,198 +8697,260 @@ export function ModuleWorkspace({
                             <Plus className="size-3.5 mr-1" />
                             Log visit
                           </Button>
-                        )}
+                        ) : null}
                       </div>
+                    )}
 
-                      {canViewAllFieldVisits ? (
-                        <div className="space-y-2">
-                          <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-card border border-border shadow-2xs">
-                            <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[240px]">
-                              <UserCheck className="size-4 text-primary shrink-0" />
-                              <span className="text-xs font-semibold text-foreground shrink-0">
-                                Filter by Sales Person:
-                              </span>
-                              <select
-                                aria-label="Filter field visits by sales person"
-                                value={visitSalesFilter}
-                                onChange={(e) => setVisitSalesFilter(e.target.value)}
-                                className="text-xs py-1.5 px-3 rounded-lg border border-border bg-background text-foreground font-medium focus:outline-hidden focus:ring-1 focus:ring-primary cursor-pointer max-w-xs"
-                              >
-                                <option value="All">
-                                  All Sales Representatives ({dateFilteredVisits.length})
-                                </option>
-                                {Array.from(
-                                  new Set([
-                                    ...dateFilteredVisits
-                                      .map((v) => v.assigned_to_name)
-                                      .filter(Boolean),
-                                    ...dateFilteredVisits
-                                      .map((v) => v.creator_name)
-                                      .filter(Boolean),
-                                  ] as string[]),
-                                )
-                                  .filter(Boolean)
-                                  .map((officer) => {
-                                    const count = dateFilteredVisits.filter((v) => {
-                                      const oLower = officer.toLowerCase();
-                                      return (
-                                        (v.assigned_to_name &&
-                                          v.assigned_to_name.toLowerCase().includes(oLower)) ||
-                                        (v.creator_name &&
-                                          v.creator_name.toLowerCase().includes(oLower))
-                                      );
-                                    }).length;
-                                    return (
-                                      <option key={officer} value={officer}>
-                                        {officer} ({count} {count === 1 ? "visit" : "visits"})
-                                      </option>
-                                    );
-                                  })}
-                              </select>
-
-                              <CalendarDays className="size-4 text-primary shrink-0 ml-1" />
-                              <span className="text-xs font-semibold text-foreground shrink-0">
-                                Filter by Date:
-                              </span>
-                              <select
-                                aria-label="Filter field visits by date"
-                                value={visitDateRange}
-                                onChange={(e) =>
-                                  setVisitDateRange(
-                                    e.target.value as
-                                      | "all"
-                                      | "today"
-                                      | "5days"
-                                      | "1month"
-                                      | "custom",
-                                  )
-                                }
-                                className="text-xs py-1.5 px-3 rounded-lg border border-border bg-background text-foreground font-medium focus:outline-hidden focus:ring-1 focus:ring-primary cursor-pointer"
-                              >
-                                <option value="all">All dates</option>
-                                <option value="today">Today</option>
-                                <option value="5days">Last 5 days</option>
-                                <option value="1month">Last 1 month</option>
-                                <option value="custom">Custom dates</option>
-                              </select>
-
-                              {visitFiltersActive && (
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  onClick={resetVisitFilters}
-                                  className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground cursor-pointer"
-                                >
-                                  <X className="size-3 mr-1" />
-                                  Reset
-                                </Button>
-                              )}
-                            </div>
-
-                            <span className="text-xs text-muted-foreground">
-                              Showing{" "}
-                              <strong className="text-foreground">{filteredVisits.length}</strong>{" "}
-                              of {visibleFieldVisits.length} visits
-                            </span>
-                          </div>
-
-                          {visitDateRange === "custom" && (
-                            <div className="flex flex-wrap items-end gap-3 px-3 py-2 rounded-xl bg-card border border-border shadow-2xs">
-                              <label className="flex flex-col gap-1 min-w-[140px]">
-                                <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
-                                  From
-                                </span>
-                                <input
-                                  type="date"
-                                  aria-label="Visit date from"
-                                  value={visitCustomFrom}
-                                  onChange={(e) => setVisitCustomFrom(e.target.value)}
-                                  className="h-8 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground"
-                                />
-                              </label>
-                              <label className="flex flex-col gap-1 min-w-[140px]">
-                                <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
-                                  To
-                                </span>
-                                <input
-                                  type="date"
-                                  aria-label="Visit date to"
-                                  value={visitCustomTo}
-                                  onChange={(e) => setVisitCustomTo(e.target.value)}
-                                  className="h-8 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground"
-                                />
-                              </label>
-                            </div>
-                          )}
+                    {!isSalesVisits ? (
+                      <div className="field-control-lane">
+                        <div className="relative min-w-0 flex-1">
+                          <Search className="absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground pointer-events-none" />
+                          <input
+                            type="search"
+                            value={workspaceQuery}
+                            onChange={(e) => setWorkspaceQuery(e.target.value)}
+                            placeholder="Search visits…"
+                            aria-label="Search visit history"
+                            className="field-control field-control-search"
+                          />
                         </div>
-                      ) : null}
+                        {visitFiltersActive ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="field-control field-control-btn text-muted-foreground"
+                            onClick={resetVisitFilters}
+                          >
+                            <X className="size-3.5" />
+                            Clear
+                          </Button>
+                        ) : null}
+                      </div>
+                    ) : visitFiltersActive ? (
+                      <div className="field-control-lane">
+                        <p className="text-[11px] text-muted-foreground m-0 flex-1 min-w-0">
+                          Showing{" "}
+                          <strong className="text-foreground">{filteredVisits.length}</strong> of{" "}
+                          {visibleFieldVisits.length}
+                        </p>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="field-control field-control-btn text-muted-foreground"
+                          onClick={resetVisitFilters}
+                        >
+                          <X className="size-3.5" />
+                          Clear
+                        </Button>
+                      </div>
+                    ) : null}
 
-                      {isSalesVisits ? (
-                        <div className="rounded-xl border border-border bg-card overflow-hidden">
-                          {filteredVisits.length === 0 ? (
-                            <div className="px-4 py-8 text-center text-xs text-muted-foreground">
-                              <p>You haven&apos;t logged any field visits yet.</p>
-                            </div>
-                          ) : (
-                            <div className="divide-y divide-border">
-                              {filteredVisits.map((v) => (
+                    <div
+                      className="field-control-lane field-control-chips"
+                      role="group"
+                      aria-label="Filter by date"
+                    >
+                      {(
+                        [
+                          { id: "all" as const, label: "All" },
+                          { id: "today" as const, label: "Today" },
+                          { id: "5days" as const, label: "5 days" },
+                          { id: "1month" as const, label: "Month" },
+                          { id: "custom" as const, label: "Custom" },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          className={`field-control field-chip ${
+                            visitDateRange === opt.id ? "is-active" : ""
+                          }`}
+                          onClick={() => setVisitDateRange(opt.id)}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {visitDateRange === "custom" ? (
+                      <div className="field-control-lane">
+                        <input
+                          type="date"
+                          aria-label="Visit date from"
+                          value={visitCustomFrom}
+                          onChange={(e) => setVisitCustomFrom(e.target.value)}
+                          className="field-control min-w-0 flex-1 px-2.5"
+                        />
+                        <input
+                          type="date"
+                          aria-label="Visit date to"
+                          value={visitCustomTo}
+                          onChange={(e) => setVisitCustomTo(e.target.value)}
+                          className="field-control min-w-0 flex-1 px-2.5"
+                        />
+                      </div>
+                    ) : null}
+
+                    <div className="field-control-lane">
+                      <select
+                        aria-label="Filter by status"
+                        value={visitStatusFilter}
+                        onChange={(e) =>
+                          setVisitStatusFilter(
+                            e.target.value as
+                              | "All"
+                              | "Completed"
+                              | "Scheduled"
+                              | "In Progress"
+                              | "Cancelled",
+                          )
+                        }
+                        className="field-control min-w-0 flex-1 px-2.5"
+                      >
+                        <option value="All">All status</option>
+                        <option value="Completed">Completed</option>
+                        <option value="Scheduled">Scheduled</option>
+                        <option value="In Progress">In progress</option>
+                        <option value="Cancelled">Cancelled</option>
+                      </select>
+                      <select
+                        aria-label="Filter by purpose"
+                        value={visitPurposeFilter}
+                        onChange={(e) => setVisitPurposeFilter(e.target.value)}
+                        className="field-control min-w-0 flex-1 px-2.5"
+                      >
+                        <option value="All">All purposes</option>
+                        {purposeOptions.map((purpose) => (
+                          <option key={purpose} value={purpose}>
+                            {purpose}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {canViewAllFieldVisits ? (
+                      <div className="field-control-lane">
+                        <UserCheck className="size-4 text-primary shrink-0" />
+                        <select
+                          aria-label="Filter field visits by sales person"
+                          value={visitSalesFilter}
+                          onChange={(e) => setVisitSalesFilter(e.target.value)}
+                          className="field-control min-w-0 flex-1 px-2.5"
+                        >
+                          <option value="All">All sales ({dateFilteredVisits.length})</option>
+                          {Array.from(
+                            new Set([
+                              ...dateFilteredVisits.map((v) => v.assigned_to_name).filter(Boolean),
+                              ...dateFilteredVisits.map((v) => v.creator_name).filter(Boolean),
+                            ] as string[]),
+                          )
+                            .filter(Boolean)
+                            .map((officer) => {
+                              const count = dateFilteredVisits.filter((v) => {
+                                const oLower = officer.toLowerCase();
+                                return (
+                                  (v.assigned_to_name &&
+                                    v.assigned_to_name.toLowerCase().includes(oLower)) ||
+                                  (v.creator_name &&
+                                    v.creator_name.toLowerCase().includes(oLower))
+                                );
+                              }).length;
+                              return (
+                                <option key={officer} value={officer}>
+                                  {officer} ({count})
+                                </option>
+                              );
+                            })}
+                        </select>
+                      </div>
+                    ) : null}
+
+                    {isSalesVisits ? (
+                      <section className="panel overflow-hidden">
+                        {filteredVisits.length === 0 ? (
+                          <div className="px-4 py-6 text-center text-xs text-muted-foreground space-y-2">
+                            <p>
+                              {visibleFieldVisits.length === 0
+                                ? "No field visits logged yet."
+                                : "No visits match these filters."}
+                            </p>
+                            {visitFiltersActive ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="h-8 text-xs cursor-pointer"
+                                onClick={resetVisitFilters}
+                              >
+                                Clear filters
+                              </Button>
+                            ) : null}
+                          </div>
+                        ) : (
+                          <div className="divide-y divide-border">
+                            {filteredVisits.map((v) => {
+                              const coords = parseMapCoords(v.gps_latitude, v.gps_longitude);
+                              const companyShort =
+                                companies.find((c) => c.id === v.company_id)?.short || "—";
+                              return (
                                 <button
                                   type="button"
                                   key={v.id || `${v.customer_name}-${v.scheduled_date}`}
                                   onClick={() => setSelectedVisitDetail(v)}
-                                  className="w-full flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-muted/40 transition-colors"
+                                  className="sales-visit-row"
                                 >
-                                  <div className="min-w-0 flex-1">
-                                    <div className="flex flex-wrap items-center gap-1.5">
-                                      <p className="text-xs font-bold text-foreground truncate">
-                                        {v.customer_name}
-                                      </p>
-                                      <span className="text-[10px] font-semibold text-primary bg-primary/10 px-1.5 py-0.5 rounded">
-                                        {v.purpose}
+                                  <div className="sales-visit-row-main min-w-0">
+                                    <div className="sales-visit-row-top">
+                                      <p className="sales-visit-name truncate">{v.customer_name}</p>
+                                      <span
+                                        className={`status shrink-0 ${
+                                          v.status === "Completed" ? "success" : "brand"
+                                        }`}
+                                      >
+                                        {v.status}
                                       </span>
                                     </div>
-                                    <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
-                                      {companies.find((c) => c.id === v.company_id)?.short || "—"} ·{" "}
-                                      {v.scheduled_date} · {v.scheduled_time}
+                                    <p className="sales-visit-meta truncate">
+                                      {v.purpose} · {companyShort} · {v.scheduled_date}{" "}
+                                      {v.scheduled_time}
                                       {v.voice_recording_path ? " · Voice" : ""}
                                       {v.photos && v.photos.length > 0
                                         ? ` · ${v.photos.length} photo${v.photos.length === 1 ? "" : "s"}`
                                         : ""}
                                     </p>
-                                    {(() => {
-                                      const coords = parseMapCoords(v.gps_latitude, v.gps_longitude);
-                                      if (!coords) return null;
-                                      return (
-                                        <button
-                                          type="button"
-                                          className="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            void openMapsAt(coords.lat, coords.lng);
-                                          }}
-                                        >
-                                          <MapPin className="size-3" />
-                                          {coords.lat.toFixed(4)}, {coords.lng.toFixed(4)} · Maps
-                                        </button>
-                                      );
-                                    })()}
+                                    {coords ? (
+                                      <span
+                                        role="link"
+                                        tabIndex={0}
+                                        className="sales-visit-maps"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          void openMapsAt(coords.lat, coords.lng);
+                                        }}
+                                        onKeyDown={(e) => {
+                                          if (e.key !== "Enter" && e.key !== " ") return;
+                                          e.preventDefault();
+                                          e.stopPropagation();
+                                          void openMapsAt(coords.lat, coords.lng);
+                                        }}
+                                      >
+                                        <MapPin className="size-3 shrink-0" />
+                                        Maps
+                                      </span>
+                                    ) : null}
                                   </div>
-                                  <div className="flex items-center gap-2 shrink-0">
-                                    <span
-                                      className={`status ${
-                                        v.status === "Completed" ? "success" : "brand"
-                                      }`}
-                                    >
-                                      {v.status}
-                                    </span>
-                                    <span className="text-[11px] font-semibold text-primary">→</span>
-                                  </div>
+                                  <span className="sales-visit-chevron" aria-hidden>
+                                    →
+                                  </span>
                                 </button>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      ) : (
+                              );
+                            })}
+                          </div>
+                        )}
+                      </section>
+                    ) : (
                         <>
                           <div className="field-visit-rail flex flex-col items-stretch gap-2.5">
                             {filteredVisits.map((v) => (
@@ -8903,7 +9071,6 @@ export function ModuleWorkspace({
                           )}
                         </>
                       )}
-                    </div>
                   </div>
                 );
               })()}

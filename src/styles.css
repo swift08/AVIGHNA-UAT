@@ -1874,9 +1874,14 @@
   .field-role .main-shell {
     margin-left: 0 !important;
     padding-bottom: 80px !important;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow-x: clip;
+    box-sizing: border-box;
   }
   .field-role .mobile-nav-trigger {
-    display: flex !important;
+    display: none !important;
   }
   .field-role .mobile-hide,
   .field-role .desktop-only,
@@ -1904,7 +1909,11 @@
   }
   .field-role .content {
     overflow-x: clip;
-    padding: 16px 14px 20px;
+    padding: 14px 12px 20px;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
   }
   .field-role .topbar {
     height: 56px;
@@ -2183,9 +2192,14 @@ html.driver-mobile .sidebar {
 html.driver-mobile .main-shell {
   margin-left: 0 !important;
   padding-bottom: 80px !important;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: clip;
+  box-sizing: border-box;
 }
 html.driver-mobile .mobile-nav-trigger {
-  display: flex !important;
+  display: none !important;
 }
 html.driver-mobile .mobile-hide,
 html.driver-mobile .desktop-only,
@@ -2247,8 +2261,94 @@ html.driver-mobile .mobile-bottom-nav-item span {
 }
 html.driver-mobile .content {
   overflow-x: clip;
-  padding: 16px 14px 20px;
-  max-width: none;
+  padding: 14px 12px 20px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+html.driver-mobile .content.page-chrome,
+html.driver-mobile .content.sd-ref,
+.field-role .content.page-chrome,
+.field-role .content.sd-ref {
+  gap: 8px;
+}
+html.driver-mobile .page-chrome-header,
+.field-role .page-chrome-header {
+  margin: 0;
+  padding: 0;
+  align-items: center;
+  min-height: 0;
+}
+html.driver-mobile .page-chrome-sub,
+.field-role .page-chrome-sub,
+html.driver-mobile .page-chrome-copy .eyebrow,
+.field-role .page-chrome-copy .eyebrow {
+  display: none !important;
+}
+html.driver-mobile .page-heading,
+.field-role .page-heading {
+  margin: 0 !important;
+  font-size: 20px !important;
+  line-height: 1.2 !important;
+}
+html.driver-mobile .content.page-chrome > .mt-2,
+html.driver-mobile .content.page-chrome > .mt-4,
+html.driver-mobile .content.page-chrome > .mt-6,
+.field-role .content.page-chrome > .mt-2,
+.field-role .content.page-chrome > .mt-4,
+.field-role .content.page-chrome > .mt-6 {
+  display: none !important;
+  margin: 0 !important;
+  height: 0 !important;
+}
+html.driver-mobile .field-orders-toolbar,
+.field-role .field-orders-toolbar {
+  margin: 0;
+}
+html.driver-mobile .orders-sales-actions,
+.field-role .orders-sales-actions {
+  padding: 8px 10px 0;
+}
+html.driver-mobile .sales-receivables,
+.field-role .sales-receivables {
+  gap: 8px;
+}
+html.driver-mobile .content.page-chrome {
+  padding-top: 10px;
+}
+/* Same border token on every field surface */
+html.driver-mobile .panel,
+html.driver-mobile .module-item,
+html.driver-mobile .inventory-card,
+html.driver-mobile .sd-ref-kpi,
+html.driver-mobile .sd-ref-panel,
+html.driver-mobile .lead-card,
+html.driver-mobile .customer-card,
+html.driver-mobile .orders-directory-card,
+.field-role .panel,
+.field-role .module-item,
+.field-role .inventory-card,
+.field-role .sd-ref-kpi,
+.field-role .sd-ref-panel,
+.field-role .lead-card,
+.field-role .customer-card,
+.field-role .orders-directory-card {
+  border: 1px solid var(--border) !important;
+  border-radius: 12px !important;
+  box-shadow: 0 1px 2px color-mix(in srgb, #000 3%, transparent);
+  box-sizing: border-box;
+  max-width: 100%;
+}
+html.driver-mobile .inventory-filter-select,
+html.driver-mobile .inventory-search-input,
+html.driver-mobile .sd-ref-company-select,
+.field-role .inventory-filter-select,
+.field-role .inventory-search-input,
+.field-role .sd-ref-company-select {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-sizing: border-box;
 }
 html.driver-mobile .topbar {
   height: 56px;
@@ -2261,6 +2361,44 @@ html.driver-mobile .topbar-search {
   width: auto;
   padding-inline: 8px;
   overflow: hidden;
+}
+.topbar-search-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  max-width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  box-sizing: border-box;
+}
+.topbar-search-input {
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  outline: none;
+  background: transparent;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--foreground);
+}
+.topbar-search-input::placeholder {
+  color: var(--muted-foreground);
+}
+html.driver-mobile .topbar > .flex:first-child,
+.field-role .topbar > .flex:first-child {
+  flex: 1;
+  min-width: 0;
+}
+html.driver-mobile .topbar-search-field,
+.field-role .topbar-search-field {
+  flex: 1;
+  min-width: 0;
 }
 html.driver-mobile .page-heading {
   font-size: 24px;
@@ -2649,7 +2787,20 @@ html.driver-mobile .customers-grid,
 html.driver-mobile .customers-page .customers-grid,
 html.driver-mobile .inventory-page .inventory-grid {
   grid-template-columns: 1fr !important;
-  gap: 12px !important;
+  gap: 8px !important;
+}
+html.driver-mobile .inventory-card,
+.field-role .inventory-card {
+  padding: 10px 12px;
+  gap: 8px;
+}
+html.driver-mobile .inventory-card .mt-3,
+.field-role .inventory-card .mt-3 {
+  margin-top: 6px;
+}
+html.driver-mobile .inventory-card .pt-3,
+.field-role .inventory-card .pt-3 {
+  padding-top: 6px;
 }
 html.driver-mobile .customer-card {
   padding: 16px;
@@ -2697,12 +2848,115 @@ html.driver-mobile .customer-card-cta-short {
   display: inline;
 }
 
-/* Sales visit history — compact list, no full-width card rail */
+/* Sales visit history — compact list matching receivables controls */
 .sales-visits-compact {
-  max-width: 720px;
-}
-.field-role .sales-visits-compact {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
   max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.sales-visits-compact .sd-ref-kpis,
+.field-role .sales-visits-compact .sd-ref-kpis,
+html.driver-mobile .sales-visits-compact .sd-ref-kpis {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.sales-visits-compact .sd-ref-kpi,
+.field-role .sales-visits-compact .sd-ref-kpi,
+html.driver-mobile .sales-visits-compact .sd-ref-kpi {
+  min-height: 0;
+  padding: 10px 8px;
+  gap: 2px;
+  align-items: center;
+  text-align: center;
+}
+.sales-visits-compact .sd-ref-kpi-value,
+.field-role .sales-visits-compact .sd-ref-kpi-value,
+html.driver-mobile .sales-visits-compact .sd-ref-kpi-value {
+  font-size: 16px;
+}
+.sales-visits-compact .sd-ref-kpi-label,
+.field-role .sales-visits-compact .sd-ref-kpi-label,
+html.driver-mobile .sales-visits-compact .sd-ref-kpi-label {
+  font-size: 10px;
+}
+.sales-visits-compact .field-control-chips {
+  margin: 0;
+  scrollbar-width: none;
+}
+.sales-visits-compact .field-control-chips::-webkit-scrollbar {
+  display: none;
+}
+.sales-visits-compact .btn-command-order {
+  min-height: 44px;
+  padding: 10px 16px;
+  border-radius: 12px;
+  gap: 8px;
+}
+.sales-visit-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.sales-visit-row:hover,
+.sales-visit-row:focus-visible {
+  background: color-mix(in srgb, var(--primary) 5%, var(--card));
+  outline: none;
+}
+.sales-visit-row-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sales-visit-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.sales-visit-name {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--foreground);
+  line-height: 1.3;
+}
+.sales-visit-meta {
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted-foreground);
+  line-height: 1.35;
+}
+.sales-visit-maps {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  width: fit-content;
+  font-size: 10px;
+  font-weight: 700;
+  color: #047857;
+}
+.sales-visit-chevron {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--primary);
+  flex-shrink: 0;
 }
 
 /* Field visit history — stacked vertically, one below another */
@@ -3246,24 +3500,166 @@ html.driver-mobile .leads-toolbar-filters select,
 .inventory-card {
   min-width: 0;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+}
+.inventory-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.inventory-card-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
 .inventory-card-name {
+  margin: 0;
+  min-width: 0;
+  flex: 1;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.25;
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+.inventory-card-meta {
+  margin: 4px 0 0;
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+.inventory-stock-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
 }
 .inventory-stock-cell {
   min-width: 0;
 }
+.inventory-stock-label {
+  margin: 0;
+  font-size: 10px;
+  font-weight: 650;
+  color: var(--muted-foreground);
+}
 .inventory-stock-value {
+  margin: 2px 0 0;
+  font-size: 15px;
+  font-weight: 750;
+  line-height: 1.2;
   overflow-wrap: anywhere;
 }
+.inventory-stock-value span {
+  margin-left: 3px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.inventory-card .status {
+  font-size: 10px;
+  padding: 2px 7px;
+}
 
-/* Inventory search field */
+/* Inventory search / filters */
+.inventory-page .inventory-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+  width: 100%;
+  min-width: 0;
+}
+.inventory-toolbar-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.inventory-toolbar-count {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.inventory-clear-filters {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--primary);
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
 .inventory-page .inventory-search {
-  min-width: 12rem;
+  min-width: 0;
+  width: 100%;
 }
 .inventory-page .inventory-search-input {
   min-width: 0;
+}
+.inventory-filters {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+  width: 100%;
+  align-items: center;
+}
+.inventory-filter-select,
+.inventory-search-input {
+  height: 36px;
+  min-height: 36px;
+  width: 100%;
+  min-width: 0;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--background);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--foreground);
+  box-sizing: border-box;
+}
+.inventory-search-input {
+  padding-left: 34px;
+  font-weight: 500;
+}
+@media (min-width: 640px) {
+  .inventory-filters {
+    grid-template-columns: minmax(0, 1.4fr) repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* Sales / field inventory — same control language as visits & receivables */
+.inventory-page-sales {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+.inventory-page-sales .field-control-chips {
+  margin: 0;
+  scrollbar-width: none;
+}
+.inventory-page-sales .field-control-chips::-webkit-scrollbar {
+  display: none;
+}
+html.driver-mobile .inventory-page-sales .inventory-toolbar,
+.field-role .inventory-page-sales .inventory-toolbar {
+  gap: 8px;
+  margin-bottom: 10px;
+}
+html.driver-mobile .inventory-page-sales .inventory-grid,
+.field-role .inventory-page-sales .inventory-grid {
+  gap: 8px !important;
+}
+html.driver-mobile .inventory-page .inventory-filters,
+.field-role .inventory-page .inventory-filters {
+  grid-template-columns: 1fr;
 }
 
 /* Admin / supervisor inventory dashboard */
@@ -3821,14 +4217,14 @@ html.driver-mobile .leads-toolbar-filters select,
     font-size: 11px;
     line-height: 1.35;
   }
-  .inventory-page .inventory-toolbar-actions {
+  .inventory-page .inventory-toolbar-actions.inventory-filters {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: 1fr;
     width: 100%;
-    gap: 6px;
+    gap: 8px;
   }
   .inventory-page .inventory-search {
-    grid-column: 1 / -1;
+    grid-column: auto;
     width: 100%;
     min-width: 0;
   }
@@ -3898,15 +4294,15 @@ html.driver-mobile .leads-toolbar-filters select,
     width: 2rem;
     height: 2rem;
   }
-  .inventory-page .inventory-toolbar-actions {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 5px;
+  .inventory-page .inventory-toolbar-actions.inventory-filters {
+    grid-template-columns: 1fr;
+    gap: 8px;
   }
   .inventory-page .inventory-toolbar-btn,
   .inventory-page .inventory-toolbar-actions > button {
-    font-size: 10px;
-    height: 2rem;
-    padding-inline: 0.35rem;
+    font-size: 12px;
+    height: 2.25rem;
+    padding-inline: 0.5rem;
   }
   .inventory-page .inventory-stock-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -5024,6 +5420,98 @@ html.driver-mobile .leads-toolbar-filters select,
   align-items: center;
   gap: 10px;
   flex-shrink: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.sd-ref-company {
+  display: block;
+  min-width: 0;
+}
+.sd-ref-company-select {
+  height: 36px;
+  max-width: 160px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--foreground);
+  box-sizing: border-box;
+  line-height: 1;
+}
+.field-control-lane {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+.field-control-chips {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 2px;
+}
+.field-control {
+  height: 36px;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.field-control-search {
+  width: 100%;
+  padding: 0 12px 0 34px;
+  background: var(--background);
+  font-weight: 500;
+}
+.field-control-btn {
+  padding: 0 12px;
+  flex-shrink: 0;
+}
+.field-chip {
+  padding: 0 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.field-chip.is-active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-foreground);
+}
+.sd-ref-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+}
+.sd-ref-action-link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 48px;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 14px;
+  font-weight: 700;
+  text-decoration: none;
+}
+.sd-ref-action-link:hover {
+  border-color: color-mix(in srgb, var(--primary) 35%, var(--border));
+  color: var(--primary);
 }
 .sd-ref-date {
   display: inline-flex;
@@ -5667,6 +6155,37 @@ html.driver-mobile .sd-ref-header,
   align-items: stretch;
   gap: 12px;
 }
+html.driver-mobile .sd-ref-header-actions,
+.field-role .sd-ref-header-actions {
+  justify-content: stretch;
+  align-items: stretch;
+  gap: 8px;
+}
+html.driver-mobile .sd-ref-company,
+.field-role .sd-ref-company {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+html.driver-mobile .sd-ref-company-select,
+.field-role .sd-ref-company-select,
+html.driver-mobile .sd-ref-date,
+.field-role .sd-ref-date {
+  height: 36px;
+  min-height: 36px;
+  max-height: 36px;
+  box-sizing: border-box;
+}
+html.driver-mobile .sd-ref-company-select,
+.field-role .sd-ref-company-select {
+  width: 100%;
+  max-width: none;
+}
+html.driver-mobile .field-control,
+.field-role .field-control {
+  height: 36px;
+  min-height: 36px;
+}
 html.driver-mobile .sd-ref-header-copy,
 .field-role .sd-ref-header-copy {
   min-width: 0;
@@ -5687,9 +6206,11 @@ html.driver-mobile .sd-ref-header-actions,
 }
 html.driver-mobile .sd-ref-date,
 .field-role .sd-ref-date {
-  width: 100%;
+  width: auto;
   min-width: 0;
-  height: 40px;
+  height: 36px;
+  min-height: 36px;
+  max-height: 36px;
   justify-content: flex-start;
   padding: 0 10px;
   box-sizing: border-box;

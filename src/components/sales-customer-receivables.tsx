@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Plus, Search } from "lucide-react";
+import { ChevronDown, Plus, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { DBCustomer, DBInvoice } from "@/lib/erp-service";
 
@@ -12,18 +12,27 @@ type Props = {
   onOpenProfile: (customer: DBCustomer) => void;
 };
 
+type DueFilter = "today" | "incoming" | "overdue" | "all" | "customers";
+
 const isOpenInvoice = (inv: DBInvoice) =>
   inv.status !== "Paid" && (Number(inv.remaining_amount) || 0) > 0;
 
-const invoicesForCustomer = (customer: DBCustomer, invoices: DBInvoice[]) =>
-  invoices
-    .filter((inv) =>
-      inv.customer_id ? inv.customer_id === customer.id : inv.customer_name === customer.name,
-    )
-    .filter(isOpenInvoice)
-    .sort((a, b) => (a.due_date || "").localeCompare(b.due_date || ""));
+const addDays = (iso: string, days: number) => {
+  const d = new Date(`${iso}T12:00:00`);
+  d.setDate(d.getDate() + days);
+  return d.toISOString().split("T")[0] || iso;
+};
 
-type CollectionFilter = "today" | "due" | "all";
+type CustomerDue = {
+  key: string;
+  customer: DBCustomer;
+  dues: DBInvoice[];
+  total: number;
+  dueToday: number;
+  incoming: number;
+  overdue: number;
+  creditDays: number;
+};
 
 export function SalesCustomerReceivables({
   customers,
@@ -34,275 +43,289 @@ export function SalesCustomerReceivables({
   onOpenProfile,
 }: Props) {
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<CollectionFilter>("today");
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [filter, setFilter] = useState<DueFilter>("incoming");
+  const [openKey, setOpenKey] = useState<string | null>(null);
   const today = new Date().toISOString().split("T")[0] || "";
+  const incomingUntil = addDays(today, 3);
 
-  const rows = useMemo(
-    () =>
-      customers.map((customer) => {
-        const open = invoicesForCustomer(customer, invoices);
-        const due = open.reduce((sum, inv) => sum + (Number(inv.remaining_amount) || 0), 0);
-        const dueTodayList = open.filter((inv) => Boolean(inv.due_date && inv.due_date <= today));
-        const dueToday = dueTodayList.reduce(
-          (sum, inv) => sum + (Number(inv.remaining_amount) || 0),
-          0,
+  const rows = useMemo<CustomerDue[]>(() => {
+    return customers
+      .map((customer) => {
+        const creditDays = Number(customer.credit_days) || 30;
+        const dues = invoices
+          .filter((inv) =>
+            inv.customer_id
+              ? inv.customer_id === customer.id
+              : inv.customer_name === customer.name,
+          )
+          .filter(isOpenInvoice)
+          .sort((a, b) => (a.due_date || "").localeCompare(b.due_date || ""));
+        const sum = (list: DBInvoice[]) =>
+          list.reduce((s, inv) => s + (Number(inv.remaining_amount) || 0), 0);
+        const dueTodayList = dues.filter((inv) => inv.due_date === today);
+        const incomingList = dues.filter(
+          (inv) => inv.due_date && inv.due_date > today && inv.due_date <= incomingUntil,
         );
-        const overdueCount = open.filter((inv) => Boolean(inv.due_date && inv.due_date < today)).length;
-        const earliestDue = open[0]?.due_date || "";
+        const overdueList = dues.filter((inv) => inv.due_date && inv.due_date < today);
         return {
           key: customer.id || customer.name,
           customer,
-          open,
-          due,
-          dueTodayList,
-          dueToday,
-          overdueCount,
-          earliestDue,
+          dues,
+          total: sum(dues),
+          dueToday: sum(dueTodayList),
+          incoming: sum(incomingList),
+          overdue: sum(overdueList),
+          creditDays,
         };
-      }),
-    [customers, invoices, today],
-  );
+      })
+      .sort(
+        (a, b) =>
+          b.dueToday - a.dueToday ||
+          b.incoming - a.incoming ||
+          b.overdue - a.overdue ||
+          b.total - a.total ||
+          a.customer.name.localeCompare(b.customer.name),
+      );
+  }, [customers, invoices, today, incomingUntil]);
 
-  const dueTodayRows = useMemo(
-    () =>
-      rows
-        .filter((r) => r.dueToday > 0)
-        .sort((a, b) => a.earliestDue.localeCompare(b.earliestDue) || b.dueToday - a.dueToday),
-    [rows],
-  );
-  const allDueRows = useMemo(
-    () =>
-      rows
-        .filter((r) => r.due > 0)
-        .sort((a, b) => (a.earliestDue || "9999").localeCompare(b.earliestDue || "9999") || b.due - a.due),
-    [rows],
-  );
+  const withDues = useMemo(() => rows.filter((r) => r.total > 0), [rows]);
+  const totalReceivable = withDues.reduce((s, r) => s + r.total, 0);
+  const totalDueToday = withDues.reduce((s, r) => s + r.dueToday, 0);
+  const totalIncoming = withDues.reduce((s, r) => s + r.incoming, 0);
+  const todayCount = withDues.filter((r) => r.dueToday > 0).length;
+  const incomingCount = withDues.filter((r) => r.incoming > 0).length;
+  const overdueCount = withDues.filter((r) => r.overdue > 0).length;
 
   const baseRows =
     filter === "today"
-      ? dueTodayRows
-      : filter === "due"
-        ? allDueRows
-        : [...rows].sort((a, b) => b.dueToday - a.dueToday || b.due - a.due);
+      ? withDues.filter((r) => r.dueToday > 0)
+      : filter === "incoming"
+        ? withDues.filter((r) => r.incoming > 0)
+        : filter === "overdue"
+          ? withDues.filter((r) => r.overdue > 0)
+          : filter === "all"
+            ? withDues
+            : rows;
 
   const term = query.trim().toLowerCase();
-  const filtered = baseRows.filter(
+  const list = baseRows.filter(
     (r) =>
       !term ||
-      `${r.customer.name} ${r.customer.city || ""} ${r.customer.contact_person || ""}`
+      `${r.customer.name} ${r.customer.phone || ""} ${r.customer.contact_person || ""}`
         .toLowerCase()
         .includes(term),
   );
-  const selected = filtered.find((r) => r.key === selectedKey) ?? filtered[0] ?? null;
-  const totalDue = rows.reduce((sum, r) => sum + r.due, 0);
-  const totalDueToday = dueTodayRows.reduce((sum, r) => sum + r.dueToday, 0);
+
+  const visibleDues = (r: CustomerDue) => {
+    if (filter === "today") return r.dues.filter((inv) => inv.due_date === today);
+    if (filter === "incoming")
+      return r.dues.filter(
+        (inv) => inv.due_date && inv.due_date > today && inv.due_date <= incomingUntil,
+      );
+    if (filter === "overdue") return r.dues.filter((inv) => inv.due_date && inv.due_date < today);
+    return r.dues;
+  };
+
+  const chips: { id: DueFilter; label: string }[] = [
+    { id: "incoming", label: `Incoming (${incomingCount})` },
+    { id: "today", label: `Due today (${todayCount})` },
+    { id: "overdue", label: `Overdue (${overdueCount})` },
+    { id: "all", label: `Due all time (${withDues.length})` },
+    { id: "customers", label: `Customers (${customers.length})` },
+  ];
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
-          <span>
-            Collect today{" "}
-            <b className="font-semibold text-foreground">{money(totalDueToday)}</b>
-            {" "}({dueTodayRows.length})
-          </span>
-          <span aria-hidden>·</span>
-          <span>
-            Total receivables <b className="font-semibold text-foreground">{money(totalDue)}</b>
-          </span>
+    <div className="sales-receivables space-y-2">
+      <div className="sd-ref-kpis" style={{ gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}>
+        <div className="sd-ref-kpi">
+          <p className="sd-ref-kpi-value">{money(totalDueToday)}</p>
+          <p className="sd-ref-kpi-label">Due today</p>
         </div>
-        {onAddCustomer && (
-          <Button size="sm" className="h-9 gap-1.5 px-4 text-xs font-bold" onClick={onAddCustomer}>
+        <div className="sd-ref-kpi">
+          <p className="sd-ref-kpi-value">{money(totalIncoming)}</p>
+          <p className="sd-ref-kpi-label">Incoming (3 days)</p>
+        </div>
+        <div className="sd-ref-kpi">
+          <p className="sd-ref-kpi-value">{money(totalReceivable)}</p>
+          <p className="sd-ref-kpi-label">Total receivable</p>
+        </div>
+      </div>
+
+      <div className="field-control-lane">
+        <div className="relative min-w-0 flex-1">
+          <Search className="absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground pointer-events-none" />
+          <input
+            type="search"
+            placeholder="Search customer…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            className="field-control field-control-search"
+          />
+        </div>
+        {onAddCustomer && filter === "customers" ? (
+          <Button size="sm" className="field-control field-control-btn gap-1.5" onClick={onAddCustomer}>
             <Plus className="size-3.5" />
             Add customer
           </Button>
-        )}
+        ) : null}
       </div>
 
-      <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Collection filter">
-        {(
-          [
-            { id: "today" as const, label: `Collect today (${dueTodayRows.length})` },
-            { id: "due" as const, label: `All due (${allDueRows.length})` },
-            { id: "all" as const, label: `All customers (${customers.length})` },
-          ] as const
-        ).map((t) => (
+      <div className="field-control-lane field-control-chips">
+        {chips.map((c) => (
           <button
-            key={t.id}
+            key={c.id}
             type="button"
-            role="tab"
-            aria-selected={filter === t.id}
-            onClick={() => setFilter(t.id)}
-            className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors ${
-              filter === t.id
-                ? "bg-primary text-primary-foreground border-primary"
-                : "bg-card text-muted-foreground border-border hover:text-foreground"
-            }`}
+            className={`field-control field-chip ${filter === c.id ? "is-active" : ""}`}
+            onClick={() => setFilter(c.id)}
           >
-            {t.label}
+            {c.label}
           </button>
         ))}
       </div>
 
-      <div className="grid items-start gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
-        <section className="panel">
-          <div className="p-3 border-b border-border">
-            <div className="relative">
-              <Search className="absolute left-3 top-2.5 size-4 text-muted-foreground pointer-events-none" />
-              <input
-                type="text"
-                placeholder="Search customers…"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                className="w-full text-xs font-medium pl-9 pr-3 h-9 rounded-lg border border-border bg-background focus:border-primary focus:ring-1 focus:ring-primary"
-              />
-            </div>
-          </div>
-          <div className="max-h-[60vh] overflow-y-auto divide-y divide-border">
-            {filtered.length === 0 ? (
-              <div className="p-6 text-center space-y-2">
-                <p className="text-xs text-muted-foreground">
-                  {filter === "today" && !term
-                    ? "No payments due for collection today."
-                    : "No customers found"}
-                </p>
-                {filter === "today" && !term && allDueRows.length > 0 && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-7 text-xs"
-                    onClick={() => setFilter("due")}
-                  >
-                    View {allDueRows.length} upcoming due
-                  </Button>
-                )}
-              </div>
-            ) : (
-              filtered.map((r) => (
+      <section className="panel divide-y divide-border overflow-hidden">
+        {list.length === 0 ? (
+          <p className="p-8 text-center text-xs text-muted-foreground">
+            {filter === "customers"
+              ? "No customers yet."
+              : filter === "incoming"
+                ? "No collections due in the next 3 days."
+                : filter === "today"
+                  ? "Nothing due today."
+                  : filter === "overdue"
+                    ? "No overdue collections."
+                    : "No open dues."}
+          </p>
+        ) : (
+          list.map((r) => {
+            const expanded = openKey === r.key;
+            const dues = visibleDues(r);
+            const amount =
+              filter === "today"
+                ? r.dueToday
+                : filter === "incoming"
+                  ? r.incoming
+                  : filter === "overdue"
+                    ? r.overdue
+                    : r.total;
+            return (
+              <div key={r.key}>
                 <button
                   type="button"
-                  key={r.key}
-                  onClick={() => setSelectedKey(r.key)}
-                  className={`w-full text-left px-4 py-3 flex items-center justify-between gap-3 transition-colors hover:bg-muted/40 ${
-                    selected?.key === r.key ? "bg-primary/5" : ""
-                  }`}
+                  className="w-full text-left px-4 py-3 flex items-center gap-3 hover:bg-muted/40"
+                  onClick={() => setOpenKey(expanded ? null : r.key)}
                 >
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <p className="text-sm font-semibold text-foreground truncate">{r.customer.name}</p>
                     <p className="text-[11px] text-muted-foreground truncate">
-                      {r.customer.contact_person || r.customer.city || "—"}
+                      Credit {r.creditDays} days
+                      {r.dues.length > 0 ? ` · ${r.dues.length} open` : ""}
+                      {r.incoming > 0 ? ` · Incoming ${money(r.incoming)}` : ""}
                     </p>
                   </div>
                   <div className="text-right shrink-0">
                     <p
-                      className={`text-xs font-bold ${
-                        r.dueToday > 0
+                      className={`text-sm font-bold ${
+                        r.dueToday > 0 || r.overdue > 0
                           ? "text-danger"
-                          : r.due > 0
+                          : amount > 0
                             ? "text-foreground"
-                            : "text-emerald-600"
+                            : "text-muted-foreground"
                       }`}
                     >
-                      {r.dueToday > 0
-                        ? money(r.dueToday)
-                        : r.due > 0
-                          ? money(r.due)
-                          : "Settled"}
+                      {amount > 0 ? money(amount) : "—"}
                     </p>
                     {r.dueToday > 0 ? (
-                      <p className="text-[10px] font-semibold text-danger">
-                        {r.overdueCount > 0 ? `${r.overdueCount} overdue` : "Due today"}
-                      </p>
-                    ) : r.open.length > 0 ? (
-                      <p className="text-[10px] text-muted-foreground">
-                        Due {r.earliestDue || `${r.open.length} open`}
-                      </p>
+                      <p className="text-[10px] font-semibold text-danger">Due today</p>
+                    ) : r.incoming > 0 ? (
+                      <p className="text-[10px] font-semibold text-amber-600">Incoming</p>
+                    ) : r.overdue > 0 ? (
+                      <p className="text-[10px] font-semibold text-danger">Overdue</p>
                     ) : null}
                   </div>
+                  <ChevronDown
+                    className={`size-4 text-muted-foreground shrink-0 transition-transform ${
+                      expanded ? "rotate-180" : ""
+                    }`}
+                  />
                 </button>
-              ))
-            )}
-          </div>
-        </section>
 
-        <section className="panel">
-          {!selected ? (
-            <p className="p-8 text-center text-xs text-muted-foreground">Select a customer</p>
-          ) : (
-            <>
-              <div className="p-4 border-b border-border flex items-center justify-between gap-2">
-                <h2 className="panel-title truncate">{selected.customer.name}</h2>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="h-7 px-2.5 text-xs shrink-0"
-                  onClick={() => onOpenProfile(selected.customer)}
-                >
-                  Open profile
-                </Button>
-              </div>
-
-              <div className="p-4">
-                <div className="flex items-center justify-between mb-2">
-                  <h3 className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-                    {filter === "today" ? "Due today & overdue" : "Receivables"}
-                  </h3>
-                  <span className="text-sm font-black text-foreground">
-                    {money(filter === "today" ? selected.dueToday : selected.due)}
-                  </span>
-                </div>
-                {(filter === "today" ? selected.dueTodayList : selected.open).length === 0 ? (
-                  <p className="py-6 text-center text-xs text-muted-foreground">
-                    No pending receivables
-                  </p>
-                ) : (
-                  <div className="divide-y divide-border">
-                    {(filter === "today" ? selected.dueTodayList : selected.open).map((inv) => {
-                      const overdue = Boolean(inv.due_date && inv.due_date < today);
-                      const isDueToday = Boolean(inv.due_date && inv.due_date === today);
-                      return (
-                        <div key={inv.id} className="py-3 flex items-center justify-between gap-3">
-                          <div className="min-w-0">
-                            <p className="text-sm font-semibold font-mono text-foreground truncate">
-                              #{inv.id}
-                            </p>
-                            <p
-                              className={`text-[11px] ${
-                                overdue
-                                  ? "text-danger font-semibold"
-                                  : isDueToday
-                                    ? "text-amber-600 font-semibold"
-                                    : "text-muted-foreground"
-                              }`}
-                            >
-                              Due {inv.due_date || "—"}
-                              {overdue ? " · Overdue" : isDueToday ? " · Due today" : ""}
-                            </p>
+                {expanded ? (
+                  <div className="px-4 pb-3 space-y-2 bg-muted/20">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[11px] text-muted-foreground">
+                        Profile credit: <strong className="text-foreground">{r.creditDays} days</strong>
+                      </p>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-8 px-2.5 text-xs"
+                        onClick={() => onOpenProfile(r.customer)}
+                      >
+                        Open profile
+                      </Button>
+                    </div>
+                    {dues.length === 0 ? (
+                      <p className="py-3 text-center text-xs text-muted-foreground">
+                        No dues in this filter.
+                      </p>
+                    ) : (
+                      dues.map((inv) => {
+                        const overdue = Boolean(inv.due_date && inv.due_date < today);
+                        const isToday = inv.due_date === today;
+                        const isIncoming = Boolean(
+                          inv.due_date && inv.due_date > today && inv.due_date <= incomingUntil,
+                        );
+                        return (
+                          <div
+                            key={inv.id}
+                            className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2.5"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold font-mono truncate">#{inv.id}</p>
+                              <p
+                                className={`text-[11px] ${
+                                  overdue || isToday
+                                    ? "text-danger font-semibold"
+                                    : isIncoming
+                                      ? "text-amber-600 font-semibold"
+                                      : "text-muted-foreground"
+                                }`}
+                              >
+                                Due {inv.due_date || "—"}
+                                {overdue
+                                  ? " · Overdue"
+                                  : isToday
+                                    ? " · Due today"
+                                    : isIncoming
+                                      ? " · Incoming collection"
+                                      : ""}
+                                {inv.order_id ? ` · ${inv.order_id}` : ""}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="text-sm font-bold">
+                                {money(Number(inv.remaining_amount) || 0)}
+                              </span>
+                              <Button
+                                size="sm"
+                                className="h-8 px-2.5 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+                                onClick={() => onCollect(inv)}
+                              >
+                                Collect
+                              </Button>
+                            </div>
                           </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            <span className="text-sm font-bold text-foreground">
-                              {money(Number(inv.remaining_amount) || 0)}
-                            </span>
-                            <Button
-                              size="sm"
-                              className="h-7 px-2.5 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
-                              onClick={() => onCollect(inv)}
-                            >
-                              Collect
-                            </Button>
-                          </div>
-                        </div>
-                      );
-                    })}
+                        );
+                      })
+                    )}
                   </div>
-                )}
+                ) : null}
               </div>
-            </>
-          )}
-        </section>
-      </div>
+            );
+          })
+        )}
+      </section>
     </div>
   );
 }

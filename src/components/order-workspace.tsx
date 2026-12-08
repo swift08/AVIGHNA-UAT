@@ -754,7 +754,7 @@ export function OrderTable({
       }
       if (qComp) targetCompany = qComp;
       if (qNotes) targetNotes = qNotes;
-      if (qOpen === "true") shouldOpen = true;
+      if (qOpen === "true" || qOpen === "1") shouldOpen = true;
 
       const stored = sessionStorage.getItem("prefill_customer_order");
       if (stored) {
@@ -1066,7 +1066,7 @@ export function OrderTable({
 
   return (
     <>
-      {!compact && (
+      {!compact && !isSales && (
         <div className="panel-head orders-directory-head border-b border-border">
           <div>
             <h2 className="panel-title">Orders Directory</h2>
@@ -1086,6 +1086,18 @@ export function OrderTable({
           )}
         </div>
       )}
+      {!compact && isSales && hasPermission("orders.create") ? (
+        <div className="orders-sales-actions">
+          <Button
+            size="sm"
+            className="h-9 w-full gap-1.5 text-xs font-semibold"
+            onClick={() => setCreateOpen(true)}
+          >
+            <Plus className="size-3.5" />
+            Create Order
+          </Button>
+        </div>
+      ) : null}
 
       <div className="orders-directory-cards">
         {rows.length === 0 ? (
