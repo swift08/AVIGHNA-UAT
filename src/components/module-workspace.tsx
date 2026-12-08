@@ -231,6 +231,38 @@ export const PRESET_UNITS = [
   { value: "tons", label: "tons (Metric Tons)" },
 ];
 
+function presetPoUnitValue(unit: string) {
+  const normalized = unit.trim().toLocaleLowerCase();
+  const aliases: Record<string, string> = {
+    kg: "kg",
+    kgs: "kg",
+    kilogram: "kg",
+    kilograms: "kg",
+    l: "L",
+    lt: "L",
+    ltr: "L",
+    ltrs: "L",
+    liter: "L",
+    liters: "L",
+    litre: "L",
+    litres: "L",
+    g: "g",
+    gm: "g",
+    gms: "g",
+    gram: "g",
+    grams: "g",
+    ml: "ml",
+    mls: "ml",
+    milliliter: "ml",
+    milliliters: "ml",
+    millilitre: "ml",
+    millilitres: "ml",
+  };
+  const value = aliases[normalized] || normalized;
+  return PRESET_UNITS.find((preset) => preset.value.toLocaleLowerCase() === value.toLocaleLowerCase())
+    ?.value;
+}
+
 export function ModuleWorkspace({
   module,
   customerId,
@@ -587,7 +619,10 @@ export function ModuleWorkspace({
   const [poPdfBusyId, setPoPdfBusyId] = useState<string | null>(null);
   const [poPdfPreviewLineKey, setPoPdfPreviewLineKey] = useState<string | null>(null);
   const [poCompany, setPoCompany] = useState("asian");
-  const [poRemark, setPoRemark] = useState("GST Extra");
+  const [poRemark, setPoRemark] = useState("");
+  const [poOtherReferences, setPoOtherReferences] = useState("");
+  const [poPaymentTerms, setPoPaymentTerms] = useState("");
+  const [poDeliveryTerms, setPoDeliveryTerms] = useState("");
   const [poDocTick, setPoDocTick] = useState(0);
   const poProductId = poLines.find((l) => l.key === poPdfPreviewLineKey)?.productId || poLines[0]?.productId || "";
   const poProduct = poLines.find((l) => l.key === poPdfPreviewLineKey)?.productName || poLines[0]?.productName || "";
@@ -608,6 +643,10 @@ export function ModuleWorkspace({
   const [editPoPrice, setEditPoPrice] = useState("250");
   const [editPoCompany, setEditPoCompany] = useState("asian");
   const [editPoStatus, setEditPoStatus] = useState<DBPurchaseOrder["status"]>("Requested");
+  const [editPoPaymentTerms, setEditPoPaymentTerms] = useState("");
+  const [editPoDeliveryTerms, setEditPoDeliveryTerms] = useState("");
+  const [editPoOtherReferences, setEditPoOtherReferences] = useState("");
+  const [editPoRemark, setEditPoRemark] = useState("");
 
   // Field visit & "Log a visit" state
   const [visitFirm, setVisitFirm] = useState<string>("asian");
@@ -2172,7 +2211,12 @@ export function ModuleWorkspace({
       openPurchaseOrderDocument(po.id);
       return;
     }
-    const html = buildPurchaseOrderHtml(po);
+    const supplier = dbSuppliers.find(
+      (profile) =>
+        profile.company_id === po.company_id &&
+        profile.name.trim().toLocaleLowerCase() === po.supplier_name.trim().toLocaleLowerCase(),
+    );
+    const html = buildPurchaseOrderHtml(po, supplier);
     const win = window.open("", "_blank");
     if (win) {
       win.document.open();
@@ -2262,6 +2306,9 @@ export function ModuleWorkspace({
           notes: encodePoNotes({
             text: poRemark,
             remark: poRemark,
+            otherReferences: poOtherReferences,
+            paymentTerms: poPaymentTerms,
+            deliveryTerms: poDeliveryTerms,
             itemName: item.productName,
           }),
           creatorName: currentUser?.name || "Suresh Rao (Accounts)",
@@ -2272,7 +2319,10 @@ export function ModuleWorkspace({
       setPoLines([newPoLine()]);
       setPoProductPdfs([]);
       setPoPdfPreviewLineKey(null);
-      setPoRemark("GST Extra");
+      setPoRemark("");
+      setPoOtherReferences("");
+      setPoPaymentTerms("");
+      setPoDeliveryTerms("");
       setPoDocTick((n) => n + 1);
       toast.success(
         prepared.length === 1
@@ -2367,38 +2417,49 @@ export function ModuleWorkspace({
     setReceivePo(po);
   };
 
+  const canEditPurchaseOrder = (po: DBPurchaseOrder) =>
+    isSuperAdmin ||
+    (hasPermission("purchases.create") &&
+      po.status === "Requested" &&
+      (Number(po.received_quantity) || 0) === 0);
+
   const openEditPo = (po: DBPurchaseOrder) => {
-    if (!isSuperAdmin) {
-      toast.error("Only Super Admin can edit purchase orders.");
+    if (!canEditPurchaseOrder(po)) {
+      toast.error(
+        "Accounts and Supervisors can edit unreceived Requested POs; Super Admin can edit any PO.",
+      );
       return;
     }
     setEditingPo(po);
     setEditPoSupplier(po.supplier_name);
     setEditPoProduct(po.product_name);
     setEditPoQuantity(String(po.quantity));
-    const isPreset = PRESET_UNITS.some((u) => u.value === po.unit);
-    if (isPreset) {
+    const presetUnit = presetPoUnitValue(po.unit || "");
+    if (presetUnit) {
       setIsCustomEditPoUnit(false);
       setCustomEditPoUnit("");
-      setEditPoUnit(po.unit || "kg");
+      setEditPoUnit(po.unit || presetUnit);
     } else {
       setIsCustomEditPoUnit(true);
       setCustomEditPoUnit(po.unit || "");
-      setEditPoUnit(po.unit || "kg");
+      setEditPoUnit(po.unit || "");
     }
-    const totalPrice = po.total_price || 0;
-    const unitPrice = po.quantity > 0 ? Math.round(totalPrice / po.quantity) : totalPrice;
-    setEditPoPrice(String(unitPrice));
+    setEditPoPrice(String(po.unit_price || 0));
     setEditPoCompany(po.company_id);
     setEditPoStatus(po.status);
+    const poMeta = parsePoNotes(po.notes);
+    setEditPoPaymentTerms(poMeta.paymentTerms || "");
+    setEditPoDeliveryTerms(poMeta.deliveryTerms || "");
+    setEditPoOtherReferences(poMeta.otherReferences || "");
+    setEditPoRemark(poMeta.remark || poMeta.text || "");
     setEditPoModal(true);
   };
 
   const handleUpdatePO = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingPo) return;
-    if (!isSuperAdmin) {
-      toast.error("Only Super Admin can edit purchase orders.");
+    if (!canEditPurchaseOrder(editingPo)) {
+      toast.error("This PO can no longer be edited by your role.");
       return;
     }
     const qty = parseFloat(editPoQuantity);
@@ -2422,13 +2483,21 @@ export function ModuleWorkspace({
     try {
       const updated = await updatePurchaseOrder({
         id: editingPo.id,
-        companyId: editPoCompany,
+        companyId: isSuperAdmin ? editPoCompany : editingPo.company_id,
         supplierName: editPoSupplier.trim(),
         productName: editPoProduct.trim(),
         quantity: qty,
         unit: finalUnit,
         unitPrice: unitRate,
-        status: editPoStatus,
+        status: isSuperAdmin ? editPoStatus : editingPo.status,
+        notes: encodePoNotes({
+          ...parsePoNotes(editingPo.notes),
+          text: editPoRemark,
+          remark: editPoRemark,
+          paymentTerms: editPoPaymentTerms,
+          deliveryTerms: editPoDeliveryTerms,
+          otherReferences: editPoOtherReferences,
+        }),
         updaterName: currentUser?.name || "Admin",
       });
 
@@ -9283,15 +9352,16 @@ export function ModuleWorkspace({
                       Supplier payment
                     </Button>
                   )}
-                  {isSuperAdmin && (
+                  {canEditPurchaseOrder(p) && (
                     <Button
-                      size="icon"
-                      variant="ghost"
-                      className="size-7 text-muted-foreground hover:text-primary hover:bg-primary/10 cursor-pointer"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 gap-1.5 px-2 text-xs font-semibold"
                       title="Edit Purchase Order"
                       onClick={() => openEditPo(p)}
                     >
                       <Pencil className="size-3.5" />
+                      Edit
                     </Button>
                   )}
                   {isSuperAdmin && (
@@ -11844,7 +11914,18 @@ export function ModuleWorkspace({
       )}
 
       {/* PO CREATION SHEET */}
-      <Sheet open={poModal} onOpenChange={setPoModal}>
+      <Sheet
+        open={poModal}
+        onOpenChange={(open) => {
+          setPoModal(open);
+          if (open) {
+            setPoRemark("");
+            setPoOtherReferences("");
+            setPoPaymentTerms("");
+            setPoDeliveryTerms("");
+          }
+        }}
+      >
         <SheetContent className="overflow-y-auto max-h-[100dvh] w-full sm:max-w-lg pb-16">
           <SheetHeader>
             <SheetTitle>Create purchase order</SheetTitle>
@@ -12121,12 +12202,38 @@ export function ModuleWorkspace({
               })}
             </div>
 
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="drawer-field">
+                Mode / Terms of Payment
+                <input
+                  value={poPaymentTerms}
+                  onChange={(e) => setPoPaymentTerms(e.target.value)}
+                  placeholder="Enter if applicable"
+                />
+              </label>
+              <label className="drawer-field">
+                Terms of Delivery
+                <input
+                  value={poDeliveryTerms}
+                  onChange={(e) => setPoDeliveryTerms(e.target.value)}
+                  placeholder="Enter if applicable"
+                />
+              </label>
+            </div>
+            <label className="drawer-field">
+              Other References
+              <input
+                value={poOtherReferences}
+                onChange={(e) => setPoOtherReferences(e.target.value)}
+                placeholder="Enter if applicable"
+              />
+            </label>
             <label className="drawer-field">
               Remarks
               <input
                 value={poRemark}
                 onChange={(e) => setPoRemark(e.target.value)}
-                placeholder="GST Extra"
+                placeholder="Enter if applicable"
               />
             </label>
             {poLines.length > 0 && (
@@ -12186,17 +12293,19 @@ export function ModuleWorkspace({
             <SheetDescription>Modify procurement details for PO #{editingPo?.id}</SheetDescription>
           </SheetHeader>
           <form onSubmit={handleUpdatePO} className="mt-6 space-y-4 pb-12">
-            <label className="drawer-field">
-              Company
-              <select value={editPoCompany} onChange={(e) => setEditPoCompany(e.target.value)}>
-                <option value="all">All Companies</option>
-                {companies.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+            {isSuperAdmin && (
+              <label className="drawer-field">
+                Company
+                <select value={editPoCompany} onChange={(e) => setEditPoCompany(e.target.value)}>
+                  <option value="all">All Companies</option>
+                  {companies.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <label className="drawer-field">
               Supplier Name <span className="text-destructive">*</span>
               <input
@@ -12232,7 +12341,7 @@ export function ModuleWorkspace({
                   onChange={(e) => {
                     if (e.target.value === "custom") {
                       setIsCustomEditPoUnit(true);
-                      setCustomEditPoUnit("");
+                      setCustomEditPoUnit(editPoUnit);
                     } else {
                       setIsCustomEditPoUnit(false);
                       setEditPoUnit(e.target.value);
@@ -12244,6 +12353,11 @@ export function ModuleWorkspace({
                       {u.label}
                     </option>
                   ))}
+                  {!isCustomEditPoUnit &&
+                    editPoUnit &&
+                    !PRESET_UNITS.some((u) => u.value === editPoUnit) && (
+                      <option value={editPoUnit}>{editPoUnit} (current unit)</option>
+                    )}
                   <option value="custom">+ Custom Unit...</option>
                 </select>
                 {isCustomEditPoUnit && (
@@ -12258,18 +12372,20 @@ export function ModuleWorkspace({
                       }}
                       placeholder="e.g. rolls, bundles"
                       className="w-full text-xs font-semibold h-8 px-2.5 rounded border border-primary bg-background focus:ring-1 focus:ring-primary"
-                      autoFocus
                     />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsCustomEditPoUnit(false);
-                        setEditPoUnit("kg");
-                      }}
-                      className="text-[10px] font-bold text-muted-foreground hover:text-foreground px-1.5 py-1 rounded border border-border bg-muted/40 cursor-pointer shrink-0"
-                    >
-                      Cancel
-                    </button>
+                    {presetPoUnitValue(editingPo?.unit || "") && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsCustomEditPoUnit(false);
+                          setCustomEditPoUnit("");
+                          setEditPoUnit(editingPo?.unit || "");
+                        }}
+                        className="text-[10px] font-bold text-muted-foreground hover:text-foreground px-1.5 py-1 rounded border border-border bg-muted/40 cursor-pointer shrink-0"
+                      >
+                        Cancel
+                      </button>
+                    )}
                   </div>
                 )}
               </label>
@@ -12283,15 +12399,56 @@ export function ModuleWorkspace({
                 />
               </label>
             </div>
+            {isSuperAdmin && (
+              <label className="drawer-field">
+                Status
+                <select
+                  value={editPoStatus}
+                  onChange={(e) => setEditPoStatus(e.target.value as DBPurchaseOrder["status"])}
+                >
+                  {(["Requested", "Approval", "In transit", "Received", "Rejected"] as const).map(
+                    (status) => (
+                      <option key={status} value={status}>
+                        {status}
+                      </option>
+                    ),
+                  )}
+                </select>
+              </label>
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="drawer-field">
+                Mode / Terms of Payment
+                <input
+                  value={editPoPaymentTerms}
+                  onChange={(e) => setEditPoPaymentTerms(e.target.value)}
+                  placeholder="Enter if applicable"
+                />
+              </label>
+              <label className="drawer-field">
+                Terms of Delivery
+                <input
+                  value={editPoDeliveryTerms}
+                  onChange={(e) => setEditPoDeliveryTerms(e.target.value)}
+                  placeholder="Enter if applicable"
+                />
+              </label>
+            </div>
             <label className="drawer-field">
-              Status
-              <select
-                value={editPoStatus}
-                onChange={(e) => setEditPoStatus(e.target.value as "Requested" | "Received")}
-              >
-                <option value="Requested">Requested</option>
-                <option value="Received">Received</option>
-              </select>
+              Other References
+              <input
+                value={editPoOtherReferences}
+                onChange={(e) => setEditPoOtherReferences(e.target.value)}
+                placeholder="Enter if applicable"
+              />
+            </label>
+            <label className="drawer-field">
+              Remarks
+              <input
+                value={editPoRemark}
+                onChange={(e) => setEditPoRemark(e.target.value)}
+                placeholder="Enter if applicable"
+              />
             </label>
             <Button type="submit" className="w-full mt-6">
               Save Changes

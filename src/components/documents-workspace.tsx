@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { PageHeader } from "@/components/page-header";
 import {
   Sheet,
   SheetContent,
@@ -20,7 +21,6 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
-import { PageHeader } from "./page-header";
 import { useWorkspace } from "./workspace-provider";
 import { DocumentExtractReviewSheet } from "./document-extract-review";
 import { companies, type CompanyId } from "@/lib/workspace-data";
@@ -162,7 +162,9 @@ export function DocumentsWorkspace() {
   return (
     <main className="content page-chrome">
       <PageHeader
+        eyebrow="Document vault"
         title="Documents"
+        subtitle="Upload → auto-read → confirm details. Purchase invoices also receive stock against a PO. Record supplier and customer payments later on Accounts."
         actions={
           uploadableCategories.length > 0 ? (
             <Button
@@ -171,7 +173,7 @@ export function DocumentsWorkspace() {
               onClick={() => setUploadOpen(true)}
             >
               <Plus className="size-3.5" />
-              Upload
+              Upload Document
             </Button>
           ) : undefined
         }

@@ -1,9 +1,12 @@
 import { companies } from "@/lib/workspace-data";
 import { amountInWords, indianFiscalYear } from "@/lib/sales-invoice";
-import type { DBPurchaseOrder } from "@/lib/erp-service";
+import type { DBPurchaseOrder, DBSupplier } from "@/lib/erp-service";
 
 export type PoDocumentMeta = {
   remark?: string;
+  otherReferences?: string;
+  paymentTerms?: string;
+  deliveryTerms?: string;
   documentName?: string;
   documentKey?: string;
   /** Supplier tax invoice uploaded by Accounts for this item */
@@ -14,6 +17,7 @@ export type PoDocumentMeta = {
   invoiceDate?: string;
   batchNumber?: string;
   invoiceAmount?: number;
+  hsnSac?: string;
 };
 
 /** Suggest PO reference like GI/PO/55/26-27 */
@@ -33,6 +37,9 @@ export function parsePoNotes(notes?: string | null): PoDocumentMeta & { text: st
       return {
         text: String(parsed.text || parsed.remark || ""),
         remark: parsed.remark,
+        otherReferences: parsed.otherReferences,
+        paymentTerms: parsed.paymentTerms,
+        deliveryTerms: parsed.deliveryTerms,
         documentName: parsed.documentName,
         documentKey: parsed.documentKey,
         documentType: parsed.documentType,
@@ -43,6 +50,7 @@ export function parsePoNotes(notes?: string | null): PoDocumentMeta & { text: st
         batchNumber: parsed.batchNumber,
         invoiceAmount:
           parsed.invoiceAmount !== undefined ? Number(parsed.invoiceAmount) : undefined,
+        hsnSac: parsed.hsnSac,
       };
     }
   } catch {
@@ -65,6 +73,9 @@ export function encodePoNotes(meta: PoDocumentMeta & { text?: string }) {
   return JSON.stringify({
     text: meta.text || meta.remark || "",
     remark: meta.remark || meta.text || "",
+    otherReferences: meta.otherReferences || undefined,
+    paymentTerms: meta.paymentTerms || undefined,
+    deliveryTerms: meta.deliveryTerms || undefined,
     documentName: meta.documentName || undefined,
     documentKey: meta.documentKey || undefined,
     documentType: meta.documentType || undefined,
@@ -77,6 +88,7 @@ export function encodePoNotes(meta: PoDocumentMeta & { text?: string }) {
       meta.invoiceAmount !== undefined && Number.isFinite(meta.invoiceAmount)
         ? meta.invoiceAmount
         : undefined,
+    hsnSac: meta.hsnSac || undefined,
   });
 }
 
@@ -116,19 +128,33 @@ function esc(value: string) {
  * Tally-style Purchase Order layout matching Purchase Order_55.pdf
  * (Invoice To company, Supplier bill-from, voucher/reference, goods lines).
  */
-export function buildPurchaseOrderHtml(po: DBPurchaseOrder) {
+export function buildPurchaseOrderHtml(po: DBPurchaseOrder, supplier?: DBSupplier) {
   const company = companies.find((c) => c.id === po.company_id);
   const meta = parsePoNotes(po.notes);
   const dated = formatDisplayDate(po.created_at || po.eta);
   const qtyLabel = `${Number(po.quantity).toLocaleString("en-IN", {
-    minimumFractionDigits: Number(po.quantity) % 1 ? 3 : 0,
+    minimumFractionDigits: 3,
     maximumFractionDigits: 3,
   })} ${po.unit}`;
   const amount = Number(po.total_amount || po.total_price || po.quantity * po.unit_price);
-  const voucherNo = String(po.id).replace(/^PO-/i, "") || po.id;
+  const poId = String(po.id).trim();
+  const poIdParts = poId.match(/^([A-Z0-9]+\/PO\/)([^/]+)(\/\d{2}-\d{2})$/i);
+  const voucherNo = poIdParts?.[2] || poId.replace(/^PO-/i, "") || poId;
   const reference =
-    meta.documentName?.replace(/\.pdf$/i, "") ||
+    (poIdParts ? poId : meta.documentName?.replace(/\.pdf$/i, "")) ||
     suggestPurchaseOrderNumber(po.company_id, voucherNo);
+  const supplierAddress = (supplier?.address || "")
+    .split(/\n|,\s*/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => esc(part))
+    .join(",<br/>");
+  const supplierState = supplier?.address
+    ?.split(/\n|,\s*/)
+    .map((part) => part.trim())
+    .find((part) => /\b(karnataka|maharashtra|tamil nadu|telangana|andhra pradesh|kerala|gujarat|rajasthan|delhi|uttar pradesh|west bengal|madhya pradesh|odisha|punjab|haryana|bihar|goa)\b/i.test(part))
+    ?.replace(/[-\s]*\d{5,6}.*$/, "") || "";
+  const supplierStateCode = supplier?.gstin?.slice(0, 2) || "";
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -141,7 +167,7 @@ export function buildPurchaseOrderHtml(po: DBPurchaseOrder) {
     body { margin: 0; color: #000; font: 11px/1.35 Arial, Helvetica, sans-serif; background: #f4f4f4; }
     .bar { background:#111; color:#fff; padding:10px 14px; display:flex; justify-content:space-between; align-items:center; font-size:12px; }
     .bar button { background:#166534; color:#fff; border:0; padding:8px 14px; font-weight:700; cursor:pointer; }
-    .page { width: 210mm; max-width: 100%; margin: 12px auto; background:#fff; border:1px solid #222; }
+    .page { width: 194mm; max-width: 100%; margin: 12px auto; background:#fff; border:1px solid #222; }
     table { width:100%; border-collapse:collapse; }
     td, th { vertical-align: top; }
     .br { border-right:1px solid #222; }
@@ -155,16 +181,22 @@ export function buildPurchaseOrderHtml(po: DBPurchaseOrder) {
     .co { font-size:14px; font-weight:800; text-transform:uppercase; }
     .label { font-size:10px; color:#333; }
     .val { font-weight:700; }
-    .meta .k { width:42%; font-size:10px; color:#333; padding:4px 6px; border-bottom:1px solid #ddd; }
-    .meta .v { width:58%; font-weight:700; padding:4px 6px; border-bottom:1px solid #ddd; border-left:1px solid #ddd; }
+    .meta td { border:1px solid #bbb; padding:5px 6px; }
+    .meta .k { width:22%; font-size:10px; color:#333; }
+    .meta .v { width:28%; font-weight:700; }
+    .parties { min-height:70mm; }
+    .parties > tbody > tr > td { height:70mm; }
+    .party-block + .party-block { border-top:1px solid #bbb; margin-top:7px; padding-top:6px; }
     .items th { background:#f2f2f2; font-size:10px; text-transform:uppercase; padding:6px 5px; border:1px solid #222; }
-    .items td { padding:6px 5px; border-left:1px solid #222; border-right:1px solid #222; border-bottom:1px solid #ddd; }
+    .items td { padding:6px 5px; border-left:1px solid #bbb; border-right:1px solid #bbb; border-bottom:1px solid #ddd; }
+    .items tbody tr.line-item { height:58mm; }
     .items tr.total td { border-top:1px solid #222; border-bottom:1px solid #222; font-weight:800; }
-    .signbox { min-height:78px; }
+    .signbox { height:58mm; border-left:1px solid #bbb; }
+    .computer-generated { text-align:center; margin-top:8px; }
     @media print {
       body { background:#fff; }
       .bar { display:none !important; }
-      .page { margin:0; width:auto; border:1px solid #222; }
+      .page { margin:0 auto; width:194mm; max-width:100%; border:1px solid #222; }
     }
   </style>
 </head>
@@ -177,38 +209,39 @@ export function buildPurchaseOrderHtml(po: DBPurchaseOrder) {
   <div class="page">
     <div class="title center">Purchase Order</div>
 
-    <table>
+    <table class="parties">
       <tr>
         <td class="br bb pad" style="width:52%;">
-          <div class="label">Invoice To</div>
-          <div class="co">${esc(company?.name || "Buyer")}</div>
-          <div class="muted">${esc(company?.address || "")}</div>
-          <div class="muted">${esc(company?.state || "Karnataka")}</div>
-          <div class="muted">PAN No.${esc(company?.pan || "—")}</div>
-          <div class="muted">Mob No: ${esc(company?.phone || "—")}</div>
-          <div class="muted">GSTIN/UIN: ${esc(company?.gstin || "—")}</div>
-          <div class="muted">State Name : ${esc(company?.state || "Karnataka")}, Code : ${esc(company?.stateCode || "29")}</div>
-          <div class="muted">E-Mail : ${esc(company?.email || "—")}</div>
+          <div class="party-block">
+            <div class="label">Invoice To</div>
+            <div class="co">${esc(company?.name || "Buyer")}</div>
+            <div class="muted">${esc(company?.address || "")}</div>
+            <div class="muted">PAN No. ${esc(company?.pan || "—")}</div>
+            <div class="muted">Mob No: ${esc(company?.phone || "—")}</div>
+            <div class="muted">GSTIN/UIN: ${esc(company?.gstin || "—")}</div>
+            <div class="muted">State Name: ${esc(company?.state || "—")}, Code: ${esc(company?.stateCode || "—")}</div>
+            <div class="muted">E-Mail: ${esc(company?.email || "—")}</div>
+          </div>
+          <div class="party-block">
+            <div class="label">Supplier (Bill from)</div>
+            <div class="val" style="font-size:12px;margin-top:2px;">${esc(po.supplier_name)}</div>
+            ${supplierAddress ? `<div class="muted">${supplierAddress}</div>` : ""}
+            <div class="muted">GSTIN/UIN: ${esc(supplier?.gstin || "—")}</div>
+            ${supplierState ? `<div class="muted">State Name: ${esc(supplierState)}${supplierStateCode ? `, Code: ${esc(supplierStateCode)}` : ""}</div>` : ""}
+            ${supplier?.phone ? `<div class="muted">Phone: ${esc(supplier.phone)}</div>` : ""}
+            ${supplier?.email ? `<div class="muted">E-Mail: ${esc(supplier.email)}</div>` : ""}
+          </div>
         </td>
         <td class="bb pad" style="width:48%; padding:0;">
           <table class="meta" style="width:100%;">
-            <tr><td class="k">Voucher No.</td><td class="v">${esc(voucherNo)}</td></tr>
-            <tr><td class="k">Reference No. &amp; Date.</td><td class="v">${esc(reference)}<br/><span class="tiny">dt. ${esc(dated)}</span></td></tr>
-            <tr><td class="k">Dated</td><td class="v">${esc(dated)}</td></tr>
-            <tr><td class="k">Mode/Terms of Payment</td><td class="v">30 Days</td></tr>
-            <tr><td class="k">Other References</td><td class="v">${esc(meta.remark || meta.text || "")}</td></tr>
-            <tr><td class="k">Dispatched through</td><td class="v"></td></tr>
-            <tr><td class="k">Destination</td><td class="v">${esc(po.warehouse || company?.state || "Bangalore")}</td></tr>
-            <tr><td class="k">Terms of Delivery</td><td class="v"></td></tr>
+            <tr><td class="k">Voucher No.</td><td class="v">${esc(voucherNo)}</td><td class="k">Dated</td><td class="v">${esc(dated)}</td></tr>
+            <tr><td class="k">Reference No. &amp; Date.</td><td class="v" colspan="3">${esc(reference)}<br/><span class="tiny">dt. ${esc(dated)}</span></td></tr>
+            <tr><td class="k">Mode/Terms of Payment</td><td class="v" colspan="3">${esc(meta.paymentTerms || "")}</td></tr>
+            <tr><td class="k">Other References</td><td class="v" colspan="3">${esc(meta.otherReferences || "")}</td></tr>
+            <tr><td class="k">Dispatched through</td><td class="v" colspan="3"></td></tr>
+            <tr><td class="k">Destination</td><td class="v" colspan="3">${esc(po.warehouse || "")}</td></tr>
+            <tr><td class="k">Terms of Delivery</td><td class="v" colspan="3">${esc(meta.deliveryTerms || "")}</td></tr>
           </table>
-        </td>
-      </tr>
-      <tr>
-        <td class="br bb pad" colspan="2">
-          <div class="label">Supplier (Bill from)</div>
-          <div class="val" style="font-size:12px;margin-top:2px;">${esc(po.supplier_name)}</div>
-          <div class="muted">GSTIN/UIN : —</div>
-          <div class="muted">State Name : ${esc(company?.state || "Karnataka")}, Code : ${esc(company?.stateCode || "29")}</div>
         </td>
       </tr>
     </table>
@@ -227,10 +260,10 @@ export function buildPurchaseOrderHtml(po: DBPurchaseOrder) {
         </tr>
       </thead>
       <tbody>
-        <tr>
+        <tr class="line-item">
           <td class="center">1</td>
-          <td><div class="val">${esc(po.product_name)}</div></td>
-          <td>17023020</td>
+          <td><div class="val">${esc(po.product_name)}</div>${meta.deliveryTerms ? `<div class="tiny" style="font-style:italic;margin:4px 0 0 12px;">${esc(meta.deliveryTerms)}</div>` : ""}</td>
+          <td>${esc(meta.hsnSac || "")}</td>
           <td>${esc(formatDisplayDate(po.eta || po.created_at))}</td>
           <td class="right">${esc(qtyLabel)}</td>
           <td class="right">${inr(po.unit_price)}</td>
@@ -253,20 +286,22 @@ export function buildPurchaseOrderHtml(po: DBPurchaseOrder) {
     <div class="pad bb">
       <div class="label">Amount Chargeable (in words) <span style="float:right;">E. &amp; O.E</span></div>
       <div class="val" style="margin-top:3px;">${esc(amountInWords(amount))}</div>
-      <div class="label" style="margin-top:10px;">Remarks:</div>
-      <div class="muted">${esc(meta.remark || meta.text || "GST Extra")}</div>
     </div>
 
     <table>
       <tr>
-        <td class="pad signbox" style="width:100%;">
+        <td class="pad" style="width:48%;height:58mm;vertical-align:top;">
+          <div class="label">Remarks:</div>
+          <div class="muted">${esc(meta.remark || meta.text || "")}</div>
+        </td>
+        <td class="pad signbox" style="width:52%;vertical-align:top;">
           <div class="right muted">for ${esc(company?.name || "Company")}</div>
-          <div class="right val" style="margin-top:54px;">Authorised Signatory</div>
-          <div class="right tiny muted">This is a Computer Generated Document</div>
+          <div class="right val" style="margin-top:42mm;">Authorised Signatory</div>
         </td>
       </tr>
     </table>
   </div>
+  <div class="computer-generated tiny muted">This is a Computer Generated Document</div>
 </body>
 </html>`;
 }

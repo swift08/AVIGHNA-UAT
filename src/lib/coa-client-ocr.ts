@@ -265,12 +265,27 @@ export async function ocrPdfPagesInBrowser(
       } catch {
         // Ignore ImageData failures
       }
-      const blob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob((b) => resolve(b), "image/png"),
-      );
-      if (!blob) continue;
-      const pass = await worker.recognize(blob);
-      if (pass.data.text?.trim()) pageTexts.push(pass.data.text.trim());
+      const candidates = [0, 90, 270, 180];
+      let bestText = "";
+      let bestScore = -1;
+      for (const angle of candidates) {
+        const oriented = rotateOcrCanvas(canvas, angle);
+        const blob = await new Promise<Blob | null>((resolve) =>
+          oriented.toBlob((b) => resolve(b), "image/png"),
+        );
+        if (!blob) continue;
+        const pass = await worker.recognize(blob);
+        const text = pass.data.text?.trim() || "";
+        const score = scoreInvoiceOcrText(text, pass.data.confidence || 0);
+        if (score > bestScore) {
+          bestScore = score;
+          bestText = text;
+        }
+        // Most clean scans are upright. Avoid more recognition passes when OCR
+        // found the core invoice sections with reasonable confidence.
+        if (angle === 0 && score >= 92 && (pass.data.confidence || 0) >= 60) break;
+      }
+      if (bestText) pageTexts.push(bestText);
     }
 
     const text = pageTexts.join("\n\n").replace(/\n{3,}/g, "\n\n").trim();
@@ -294,6 +309,40 @@ export async function ocrPdfPagesInBrowser(
       }
     }
   }
+}
+
+function rotateOcrCanvas(source: HTMLCanvasElement, angle: number) {
+  if (angle === 0) return source;
+  const sideways = angle === 90 || angle === 270;
+  const canvas = document.createElement("canvas");
+  canvas.width = sideways ? source.height : source.width;
+  canvas.height = sideways ? source.width : source.height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return source;
+  ctx.translate(canvas.width / 2, canvas.height / 2);
+  ctx.rotate((angle * Math.PI) / 180);
+  ctx.drawImage(source, -source.width / 2, -source.height / 2);
+  return canvas;
+}
+
+function scoreInvoiceOcrText(text: string, confidence: number) {
+  if (!text.trim()) return 0;
+  const markers = [
+    /\binvoice\b/i,
+    /\btax\s*invoice\b/i,
+    /\bsupplier\b|\bconsignee\b|\bbill\s*to\b/i,
+    /\bgst(?:in)?\b/i,
+    /\bqty\b|\bquantity\b/i,
+    /\bamount\b|\bvalue\b|\bpayable\b/i,
+    /\btotal\b/i,
+    /\bdate\b/i,
+    /\bhsn\b|\bsac\b/i,
+    /\bcgst\b|\bsgst\b|\bigst\b/i,
+    /\bp\.?\s*o\.?\b|\border\s*(?:no|number|date)\b/i,
+    /\brate\b|\bdescription\b|\bgoods\b/i,
+  ];
+  const markerCount = markers.filter((marker) => marker.test(text)).length;
+  return markerCount * 10 + Math.min(24, text.length / 80) + Math.max(0, confidence) * 0.08;
 }
 
 /**

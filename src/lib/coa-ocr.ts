@@ -148,6 +148,22 @@ export function extractPurchaseInvoiceRefs(text: string): {
     }
   }
   if (!manufacturerName) {
+    const supplierLabel = corpus.match(
+      /(?:Name\s*&\s*Address\s*of\s*Supplier|Supplier\s*Name|Supplier)\s*(?:[:.\-]|\n)\s*([A-Za-z][A-Za-z0-9 &.,'()\-/]{2,80})/i,
+    );
+    if (supplierLabel?.[1]) {
+      const name = supplierLabel[1]
+        .replace(/\s+/g, " ")
+        .replace(/\b(?:GSTIN|UIN|State\s*Name|Address|Invoice\s*No)\b.*$/i, "")
+        .replace(/[,:\s]+$/, "")
+        .trim();
+      if (name.length >= 3 && !OWN_VENDOR_NAME_RE.test(name) && !/^invoice\b/i.test(name)) {
+        manufacturerName = name;
+        mfgConf = 0.9;
+      }
+    }
+  }
+  if (!manufacturerName) {
     const mfgLabel = corpus.match(
       /(?:Manufacturer|Manufactured\s*by|Party\s*Name)\s*[:.\-]?\s*([A-Za-z][A-Za-z0-9 &.,'()\-/]{2,80})/i,
     );
@@ -167,6 +183,15 @@ export function extractPurchaseInvoiceRefs(text: string): {
     referenceNumber = buyerOrder[1].trim().replace(/\s+/g, "");
     refConf = 0.94;
   }
+  if (!referenceNumber) {
+    const poDateReference = corpus.match(
+      /(?:P\.?\s*O\.?\s*\/\s*Date|Purchase\s*Order\s*(?:No\.?|Number)|Order\s*Reference\s*(?:No\.?)?)\s*[:.\-]?\s*([A-Za-z0-9][A-Za-z0-9/.\-]{3,40})/i,
+    );
+    if (poDateReference?.[1] && /\d/.test(poDateReference[1])) {
+      referenceNumber = poDateReference[1].trim().replace(/\s+/g, "");
+      refConf = 0.9;
+    }
+  }
 
   const supplierBlock = corpus.match(
     /Supplier\s*Invoice\s*No\.?\s*&?\s*Date\.?\s*[\s:\n]*([A-Za-z0-9][A-Za-z0-9/.\-]{3,40})\s*(?:dt\.?\s*)?(\d{1,2}[-./][A-Za-z]{3}[-./]\d{2,4}|\d{1,2}[-./]\d{1,2}[-./]\d{2,4})?/i,
@@ -181,7 +206,7 @@ export function extractPurchaseInvoiceRefs(text: string): {
   }
 
   const invoiceOnly = corpus.match(
-    /Invoice\s*No\.?\s*(?!e-?\s*Way)[\s:\n]*([A-Za-z0-9][A-Za-z0-9/.\-]{3,40})/i,
+    /\bInvoice\s*(?:No\.?|Number)\s*(?!e-?\s*Way)(?:[\s:.\-]+)([A-Za-z0-9][A-Za-z0-9/.\-]{0,39})/i,
   );
   if (!invoiceNumber && invoiceOnly?.[1] && !/e-?\s*way/i.test(invoiceOnly[1])) {
     invoiceNumber = invoiceOnly[1].trim();
@@ -231,6 +256,15 @@ export function extractPurchaseInvoiceRefs(text: string): {
     ewayConf = 0.85;
   }
 
+  if (!invoiceDateRaw) {
+    const explicitInvoiceDate = corpus.match(
+      /(?:Invoice\s*Date(?:\s*&\s*Time)?|Tax\s*Invoice\s*Date|Date\s*of\s*Invoice)\s*[:.\-]?\s*(\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}|\d{1,2}[/.\-][A-Za-z]{3}[/.\-]\d{2,4}|\d{1,2}\s+[A-Za-z]{3,9}\s+\d{2,4})/i,
+    );
+    if (explicitInvoiceDate?.[1]) {
+      invoiceDateRaw = explicitInvoiceDate[1].trim();
+      dateConf = 0.88;
+    }
+  }
   if (!invoiceDateRaw) {
     const dtNear = corpus.match(
       /(?:Supplier\s*Invoice[^\n]{0,40}|Invoice\s*No[^\n]{0,40})[\s\S]{0,80}?dt\.?\s*(\d{1,2}[-./][A-Za-z]{3}[-./]\d{2,4}|\d{1,2}[-./]\d{1,2}[-./]\d{2,4})/i,
@@ -1429,16 +1463,16 @@ function softenTallyInvoiceText(text: string): string {
     .replace(/\t/g, " ")
     // 1) Grand total glued to qty: 2,35,558.68200.000 Kg / 3,54,176.87330 Pouch
     .replace(
-      /([0-9]{1,2},[0-9]{2},[0-9]{3}\.\d{2})(\d{1,7}(?:\.\d{3})?\s*(?:Kgs?|MT|Pouch|Nos?|Pcs?))/gi,
+      /([0-9]{1,2},[0-9]{2},[0-9]{3}\.\d{2})(\d{1,7}(?:\.\d{3})?\s*(?:Kgs?|MT|Pouches?|Nos?|Pcs?|EA|Boxes?|Bags?|Units?|Packs?|Sets?|Tons?))/gi,
       "$1 $2",
     )
     // 2) Amount glued to unit before rate digits: 1,99,626.00Kg998… / 51,219.00Pouch569…
     .replace(
-      /([0-9]{1,3}(?:,[0-9]{2,3})+\.\d{2}|[0-9]+\.\d{2})(Kgs?|MT|Pouch|Nos?|Pcs?)(?=\d)/gi,
+      /([0-9]{1,3}(?:,[0-9]{2,3})+\.\d{2}|[0-9]+\.\d{2})(Kgs?|MT|Pouches?|Nos?|Pcs?|EA|Boxes?|Bags?|Units?|Packs?|Sets?|Tons?)(?=\d)/gi,
       "$1 $2 ",
     )
     // 3) Split unit from HSN so later qty patterns can see a clean unit token
-    .replace(/(Kgs?|MT|Pouch|Nos?|Pcs?)(\d{6,8})\b/gi, "$1 $2")
+    .replace(/(Kgs?|MT|Pouches?|Nos?|Pcs?|EA|Boxes?|Bags?|Units?|Packs?|Sets?|Tons?)(\d{6,8})\b/gi, "$1 $2")
     // 4) Rate.XX glued to qty.XXX unit (Kg lines): 998.13200.000 Kg / 610.0020.000 Kgs
     .replace(
       /(\d+\.\d{2})(\d{1,7}\.\d{3}\s*(?:Kgs?|MT))\b/gi,
@@ -1452,7 +1486,7 @@ function softenTallyInvoiceText(text: string): string {
     .replace(/Total\s*₹\s*/gi, "Total ₹");
 }
 
-const TALLY_UOM = "Kgs?|MT|Pouch|Nos?|Pcs?|EA";
+const TALLY_UOM = "Kgs?|MT|Pouches?|Nos?|Pcs?|EA|Boxes?|Bags?|Units?|Packs?|Sets?|Tons?";
 
 type TallyLineItem = {
   productName: string;
@@ -1637,6 +1671,7 @@ export function extractInvoiceAmountFromText(text: string): CoaField {
   if (tally.invoiceAmount.value) return tally.invoiceAmount;
 
   const patterns = [
+    /(?:total\s*invoice\s*value|invoice\s*amount|net\s*invoice\s*value|invoice\s*value\s*(?:after\s*tax|including\s*tax))\s*[:.\-]?\s*(?:₹|rs\.?|inr)?\s*([0-9]{1,2},[0-9]{2},[0-9]{3}(?:\.\d{1,2})?|[0-9][0-9,]*(?:\.\d{1,2})?)/i,
     /(?:grand\s*total|invoice\s*total|total\s*amount|amount\s*payable|net\s*payable|bill\s*amount|total\s*value)\s*[:.\-]?\s*(?:₹|rs\.?|inr)?\s*([0-9]{1,2},[0-9]{2},[0-9]{3}(?:\.\d{1,2})?|[0-9][0-9,]*(?:\.\d{1,2})?)/i,
     /Total[^\n]{0,40}(?:₹|rs\.?|inr)?\s*([0-9]{1,2},[0-9]{2},[0-9]{3}(?:\.\d{1,2})?)/i,
     /(?:₹|rs\.?|inr)\s*([0-9]{1,2},[0-9]{2},[0-9]{3}(?:\.\d{1,2})?|[0-9][0-9,]*(?:\.\d{1,2})?)\s*(?:only)?/i,

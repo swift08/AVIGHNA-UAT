@@ -423,7 +423,7 @@ export function PoInvoiceReceiveSheet({
               mimeType,
               base64: encoded,
               companyId: po.company_id || "asian",
-              ...(ocrText.trim() ? { ocrText } : {}),
+              ...(sourceText.trim() ? { ocrText: sourceText } : {}),
             },
           });
           if (res.ok) {

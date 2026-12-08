@@ -3978,6 +3978,7 @@ export async function updatePurchaseOrder(payload: {
   unitPrice?: number | undefined;
   status?: DBPurchaseOrder["status"] | undefined;
   companyId?: string | undefined;
+  notes?: string | undefined;
   updaterName?: string | undefined;
 }) {
   const updates: Record<string, unknown> = {
@@ -3990,6 +3991,7 @@ export async function updatePurchaseOrder(payload: {
   if (payload.unit !== undefined) updates["unit"] = payload.unit;
   if (payload.unitPrice !== undefined) updates["unit_price"] = payload.unitPrice;
   if (payload.status !== undefined) updates["status"] = payload.status;
+  if (payload.notes !== undefined) updates["notes"] = payload.notes;
   if (payload.quantity !== undefined && payload.unitPrice !== undefined) {
     updates["total_amount"] = payload.quantity * payload.unitPrice;
   }
