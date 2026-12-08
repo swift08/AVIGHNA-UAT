@@ -13584,7 +13584,7 @@ export function ModuleWorkspace({
                   {poExtractDraft.lineAmount ? (
                     <div className="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-2 flex justify-between gap-3">
                       <dt className="shrink-0 font-semibold text-emerald-700 dark:text-emerald-400">
-                        Taxable line value
+                        Taxable value
                       </dt>
                       <dd className="text-right text-sm font-bold tabular-nums text-foreground">
                         ₹{poExtractDraft.lineAmount}
@@ -13594,7 +13594,7 @@ export function ModuleWorkspace({
                   {poExtractDraft.poNetAmount ? (
                     <div className="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-2 flex justify-between gap-3">
                       <dt className="shrink-0 font-semibold text-emerald-700 dark:text-emerald-400">
-                        Net PO amount
+                        Total value
                       </dt>
                       <dd className="text-right text-sm font-bold tabular-nums text-foreground">
                         ₹{poExtractDraft.poNetAmount}
