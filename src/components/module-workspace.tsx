@@ -3899,7 +3899,7 @@ export function ModuleWorkspace({
               : module === "suppliers"
                 ? ["Supplier Profiles", "Supplier POs"]
                 : module === "customers"
-                  ? ["Customer Profiles", "Orders & Customer POs"]
+                  ? ["Orders & Customer POs", "Customer Profiles"]
                   : module === "accounts"
                     ? isSalesCollector
                       ? ["Payments due", "Payment Collections"]
@@ -13584,10 +13584,20 @@ export function ModuleWorkspace({
                   {poExtractDraft.lineAmount ? (
                     <div className="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-2 flex justify-between gap-3">
                       <dt className="shrink-0 font-semibold text-emerald-700 dark:text-emerald-400">
-                        Line / total value
+                        Taxable line value
                       </dt>
                       <dd className="text-right text-sm font-bold tabular-nums text-foreground">
                         ₹{poExtractDraft.lineAmount}
+                      </dd>
+                    </div>
+                  ) : null}
+                  {poExtractDraft.poNetAmount ? (
+                    <div className="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-2 flex justify-between gap-3">
+                      <dt className="shrink-0 font-semibold text-emerald-700 dark:text-emerald-400">
+                        Net PO amount
+                      </dt>
+                      <dd className="text-right text-sm font-bold tabular-nums text-foreground">
+                        ₹{poExtractDraft.poNetAmount}
                       </dd>
                     </div>
                   ) : null}

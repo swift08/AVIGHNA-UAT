@@ -138,9 +138,9 @@ export const supervisorNavigation = [
   {
     section: "Trade & operations",
     items: [
+      { name: "Customers", url: "/customers", icon: Building2, perm: "customers.view" },
       { name: "Suppliers", url: "/suppliers", icon: Factory, perm: "suppliers.view" },
       { name: "Inventory", url: "/inventory", icon: Package, perm: "inventory.view" },
-      { name: "Customers", url: "/customers", icon: Building2, perm: "customers.view" },
       { name: "Warehouse", url: "/logistics", icon: Truck, perm: "logistics.view" },
     ],
   },

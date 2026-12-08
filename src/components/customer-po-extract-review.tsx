@@ -46,6 +46,7 @@ export type CustomerPoExtracted = {
   customerName: string;
   unit?: string;
   lineAmount?: string;
+  poNetAmount?: string;
   /** Buyer profile from PO — used to create customer when missing. */
   gstin?: string;
   email?: string;
@@ -182,6 +183,7 @@ export async function readCustomerPoFromFile(opts: {
     customerName: "",
     unit: "",
     lineAmount: "",
+    poNetAmount: "",
     gstin: "",
     email: "",
     phone: "",
@@ -349,6 +351,8 @@ export async function readCustomerPoFromFile(opts: {
         "Could not auto-read this PO. Enter details manually.";
     } else if (missing.length > 0) {
       warning = `Missing from PO text: ${missing.join(", ")}.`;
+    } else if (fields.quantity.confidence < 0.8 || fields.rate.confidence < 0.8) {
+      warning = "OCR is unsure about the quantity or rate. Check these values before creating the order.";
     }
 
     const buyerName = (fields.customerName.value || profile.name.value || "").trim();
@@ -397,6 +401,9 @@ export async function readCustomerPoFromFile(opts: {
 
     const qty = parseQuantityNumber(fields.quantity.value);
     const rateNum = parseQuantityNumber(fields.rate.value);
+    const netAmount = sourceText.match(
+      /\bNet\s*Amount\s*[:：]?\s*(?:₹|Rs\.?|INR)?\s*([0-9]{1,2}(?:,[0-9]{2,3})+(?:\.\d{1,2})?)/i,
+    );
 
     return {
       poNumber: (fields.poNumber.value || "").trim(),
@@ -409,6 +416,7 @@ export async function readCustomerPoFromFile(opts: {
       customerName: buyerName || (customer?.name || "").trim(),
       unit: (fields.unit.value || "").trim(),
       lineAmount: (fields.lineAmount.value || "").trim(),
+      poNetAmount: netAmount?.[1] || "",
       gstin,
       email,
       phone,

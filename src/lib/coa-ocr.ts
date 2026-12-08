@@ -623,10 +623,18 @@ export function extractCustomerPoFields(text: string): {
   }
 
   // ——— PO date ———
+  const dateToken =
+    "(\\d{1,2}[./\\-]\\d{1,2}[./\\-]\\d{2,4}|\\d{1,2}[-./\\s][A-Za-z]{3}[-./\\s]\\d{2,4})";
   let poDate = pick(
-    /(?:Purchase\s*Order\s*Date|Order\s*Date|P\.?\s*O\.?\s*Date|PO\s*Date|Dated|Date)\s*[:.\-]?\s*(\d{1,2}[./\-]\d{1,2}[./\-]\d{2,4}|\d{1,2}[-./\s][A-Za-z]{3}[-./\s]\d{2,4})/i,
-    0.92,
+    new RegExp(
+      `(?:Purchase\\s*Order\\s*Date|Order\\s*Date|P\\.?\\s*O\\.?\\s*Date|PO\\s*Date)\\s*[:.\\-]*[\\s\\S]{0,140}?${dateToken}`,
+      "i",
+    ),
+    0.96,
   );
+  if (!poDate.value) {
+    poDate = pick(new RegExp(`\\bDated\\s*[:.\\-]?\\s*${dateToken}`, "i"), 0.9);
+  }
   // Navkar / ERP: value BEFORE label — "18-11-2026 PO Date :"
   if (!poDate.value) {
     poDate = pick(
@@ -634,17 +642,22 @@ export function extractCustomerPoFields(text: string): {
       0.94,
     );
   }
+  // Generic dates can belong to a delivery column. Use them only when the PO
+  // has no explicit order date, and ignore dates labeled as expected delivery.
   if (!poDate.value) {
-    poDate = pick(
-      /\b(\d{1,2}[./\-]\d{1,2}[./\-]\d{2,4})\b/,
-      0.7,
-    );
-  }
-  if (!poDate.value) {
-    poDate = pick(
-      /\b(\d{1,2}[-./\s](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[-./\s]\d{2,4})\b/i,
-      0.85,
-    );
+    const hasDeliveryDateLabel =
+      /(?:Expected\s*(?:Rept|Receipt|Report|Delivery)?\s*Date|Delivery\s*Date|Need\s*by\s*Date)/i.test(
+        corpus,
+      );
+    if (!hasDeliveryDateLabel) {
+      poDate = pick(/\b(\d{1,2}[./\-]\d{1,2}[./\-]\d{2,4})\b/, 0.7);
+      if (!poDate.value) {
+        poDate = pick(
+          /\b(\d{1,2}[-./\s](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[-./\s]\d{2,4})\b/i,
+          0.85,
+        );
+      }
+    }
   }
   const poDateIso = normalizePoDateLoose(poDate.value);
   if (poDateIso) poDate = { value: poDateIso, confidence: Math.max(poDate.confidence, 0.9) };
@@ -860,6 +873,33 @@ export function extractCustomerPoFields(text: string): {
       }
       if (!rate.value && rn > 0 && rn < 500000) {
         rate = { value: String(rn), confidence: 0.9 };
+      }
+    }
+  }
+
+  // ERP table row with HSN and GST columns, for example:
+  // 1 RM0299 Oreo Black Rings 33021010 18.00 20 Kilogram 795.00 20-11-2026
+  if (!productName.value || !quantity.value || !rate.value) {
+    const hsnRow = corpus.match(
+      /^\s*\d+\s+(?:[A-Z]{1,8}-?\d{2,}|[A-Z0-9]{4,})\s+([\s\S]{3,90}?)\s+\d{6,10}\s+\d{1,2}(?:\.\d{1,2})?\s+(\d{1,3}(?:,\d{3})*(?:\.\d+)?)\s+(KG|KGS|Kilogram|L|LTR|EA|NOS?|PCS?)\s+([0-9]{1,3}(?:,[0-9]{3})*(?:\.\d{1,2})?)(?:\s+\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\s+[0-9]+(?:\.\d{1,2})?)?\s+([0-9]{1,3}(?:,\d{3})*(?:\.\d{1,2})?)/im,
+    );
+    if (hsnRow) {
+      const rawName = hsnRow[1].replace(/\s+/g, " ").trim();
+      const qn = parseQuantityNumber(hsnRow[2]);
+      const rn = parseQuantityNumber(hsnRow[4]);
+      if (!productName.value && rawName) {
+        productName = { value: normalizeCustomerPoProductName(rawName) || rawName, confidence: 0.9 };
+      }
+      if (!quantity.value && qn > 0 && qn <= 500000) {
+        quantity = { value: String(qn), confidence: 0.92 };
+      }
+      if (!unit.value && hsnRow[3]) unit = { value: hsnRow[3], confidence: 0.92 };
+      if (!rate.value && rn > 0 && rn < 500000) {
+        rate = { value: String(rn), confidence: 0.92 };
+      }
+      const amount = parseQuantityNumber(hsnRow[5]);
+      if (!lineAmount.value && amount > 0) {
+        lineAmount = { value: String(amount), confidence: 0.92 };
       }
     }
   }
