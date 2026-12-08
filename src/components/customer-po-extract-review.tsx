@@ -47,6 +47,8 @@ export type CustomerPoExtracted = {
   unit?: string;
   lineAmount?: string;
   poNetAmount?: string;
+  poGstAmount?: string;
+  poGstBreakdown?: string;
   /** Buyer profile from PO — used to create customer when missing. */
   gstin?: string;
   email?: string;
@@ -184,6 +186,8 @@ export async function readCustomerPoFromFile(opts: {
     unit: "",
     lineAmount: "",
     poNetAmount: "",
+    poGstAmount: "",
+    poGstBreakdown: "",
     gstin: "",
     email: "",
     phone: "",
@@ -404,6 +408,17 @@ export async function readCustomerPoFromFile(opts: {
     const netAmount = sourceText.match(
       /\bNet\s*Amount\s*[:：]?\s*(?:₹|Rs\.?|INR)?\s*([0-9]{1,2}(?:,[0-9]{2,3})+(?:\.\d{1,2})?)/i,
     );
+    const cgst = sourceText.match(
+      /(?:Input\s*)?CGST(?:\s+Amt)?\s*[:：]?\s*(?:₹|Rs\.?|INR)?\s*([0-9][0-9,]*(?:\.\d{1,2})?)/i,
+    )?.[1];
+    const sgst = sourceText.match(
+      /(?:Input\s*)?SGST(?:\s+Amt)?\s*[:：]?\s*(?:₹|Rs\.?|INR)?\s*([0-9][0-9,]*(?:\.\d{1,2})?)/i,
+    )?.[1];
+    const gstAmount =
+      (cgst ? parseQuantityNumber(cgst) : 0) + (sgst ? parseQuantityNumber(sgst) : 0);
+    const gstBreakdown = [cgst && `CGST ₹${cgst}`, sgst && `SGST ₹${sgst}`]
+      .filter(Boolean)
+      .join(" + ");
 
     return {
       poNumber: (fields.poNumber.value || "").trim(),
@@ -417,6 +432,11 @@ export async function readCustomerPoFromFile(opts: {
       unit: (fields.unit.value || "").trim(),
       lineAmount: (fields.lineAmount.value || "").trim(),
       poNetAmount: netAmount?.[1] || "",
+      poGstAmount:
+        gstAmount > 0
+          ? gstAmount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+          : "",
+      poGstBreakdown: gstBreakdown,
       gstin,
       email,
       phone,
