@@ -700,6 +700,12 @@ export function extractCustomerPoFields(text: string): {
 
   // ——— Customer = buyer (never own vendor) ———
   let customerName = emptyField();
+  const pagariyaHeader = corpus.match(
+    /(?:^|\n)[ \t]*(PAGARIYA\s+FOOD\s+PRODUCTS(?:\s+PVT\.?\s*LTD\.?|\s+PRIVATE\s+LIMITED)?)[ \t]*(?=\n|$)/i,
+  );
+  if (pagariyaHeader?.[1]) {
+    customerName = { value: cleanParty(pagariyaHeader[1]), confidence: 0.99 };
+  }
   const buyerPatterns: RegExp[] = [
     /Billing\s*Address\s*\(?\s*Buyer\s*\)?\s*\n+([A-Za-z0-9][^\n]{3,80})/i,
     /Bill\s*To\s*[:.\-]?\s*\n*([A-Za-z0-9][^\n]{3,80})/i,
@@ -707,7 +713,7 @@ export function extractCustomerPoFields(text: string): {
     /(?:^|\n)((?:SOUTHERN\s+BAKERIES(?:\s+PVT\.?\s*LTD\.?)?|ZENFOLD\s+SUSTAINABLE[^\n]{0,40}|PROVA\s+FLAVOURS[^\n]{0,40}|SRIVEDA\s+SATTVA[^\n]{0,40}|JANATHA\s+FISH\s+MEAL\s+AND\s+OIL\s+PRODUCTS|VIJAYKANT\s+DAIRY[^\n]{0,40}|MEGHRAJ\s+FOOD[^\n]{0,60}|PAGARIYA\s+FOOD[^\n]{0,40}|DAIRY\s+CLASSIC[^\n]{0,50}|P\s*D\s*NAVKAR[^\n]{0,50}|ATHARVA\s+ASSOCIATES)[^\n]{0,40})/i,
     /(?:Buyer'?s?\s*Name|Buyer's\s*Name)\s*[:.\-]?\s*([A-Za-z0-9][^\n]{3,80})/i,
   ];
-  for (const re of buyerPatterns) {
+  for (const re of customerName.value ? [] : buyerPatterns) {
     const m = corpus.match(re);
     if (!m?.[1]) continue;
     const v = cleanParty(m[1]);
@@ -1283,7 +1289,13 @@ export function extractBuyerProfileFromPo(
   const partyBlock = corpus.match(
     /Party\s*Name\s*&\s*Address\s*[:.\-]*\s*\n+([\s\S]{0,300}?)(?=\n\s*(?:GSTIN|GST\s*No|Purchase\s*Order\s*No|PO\s*No))/i,
   );
-  const buyerContactCorpus = partyBlock?.[1] || corpus;
+  const pagariyaHeader = corpus.match(
+    /(?:^|\n)[ \t]*(PAGARIYA\s+FOOD\s+PRODUCTS(?:\s+PVT\.?\s*LTD\.?|\s+PRIVATE\s+LIMITED)?)[ \t]*(?=\n|$)/i,
+  );
+  const partyBlockStart = corpus.search(/Party\s*Name\s*&\s*Address/i);
+  const buyerContactCorpus = pagariyaHeader
+    ? corpus.slice(pagariyaHeader.index || 0, partyBlockStart >= 0 ? partyBlockStart : corpus.length)
+    : partyBlock?.[1] || corpus;
   const nameHint = (buyerNameHint || "").trim();
 
   let name = nameHint
@@ -1300,7 +1312,7 @@ export function extractBuyerProfileFromPo(
 
   // Prefer GSTIN near Billing / buyer — never own vendor GSTIN
   let gstin = emptyField();
-  const billingGst = corpus.match(
+  const billingGst = buyerContactCorpus.match(
     /(?:Billing\s*Entity|Bill\s*To|Billing\s*Address|Buyer)[\s\S]{0,220}?\b(\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9])\b/i,
   );
   if (billingGst?.[1] && !OWN_VENDOR_GSTIN_RE.test(billingGst[1])) {
@@ -1308,7 +1320,7 @@ export function extractBuyerProfileFromPo(
   }
   // Navkar / SAP letterheads often mis-label GSTIN as "CIN No:"
   if (!gstin.value) {
-    const cinLabeledGst = corpus.match(
+    const cinLabeledGst = buyerContactCorpus.match(
       /CIN\s*No\.?\s*:?\s*(\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9])/i,
     );
     if (cinLabeledGst?.[1] && !OWN_VENDOR_GSTIN_RE.test(cinLabeledGst[1])) {
@@ -1316,7 +1328,7 @@ export function extractBuyerProfileFromPo(
     }
   }
   if (!gstin.value) {
-    const all = [...corpus.matchAll(GSTIN_TOKEN_RE)].map((m) => m[1]!.toUpperCase());
+    const all = [...buyerContactCorpus.matchAll(GSTIN_TOKEN_RE)].map((m) => m[1]!.toUpperCase());
     const buyerGst = all.find((g) => !OWN_VENDOR_GSTIN_RE.test(g));
     if (buyerGst) gstin = { value: buyerGst, confidence: 0.8 };
   }
@@ -1371,7 +1383,17 @@ export function extractBuyerProfileFromPo(
 
   // Registered Office / Bill To address for the buyer
   let address = emptyField();
-  if (partyBlock?.[1]) {
+  const pagariyaHeaderAddress = pagariyaHeader
+    ? buyerContactCorpus.match(
+        /PAGARIYA\s+FOOD\s+PRODUCTS[^\n]*\n[ \t]*([^\n]{15,220}?)(?=\n[ \t]*(?:Phone\s*No|E-?mail|GST\s*No|CIN\s*No))/i,
+      )?.[1]
+    : undefined;
+  if (pagariyaHeaderAddress) {
+    address = {
+      value: pagariyaHeaderAddress.replace(/,\s*,/g, ",").replace(/[\s,]+$/, "").trim(),
+      confidence: 0.98,
+    };
+  } else if (partyBlock?.[1]) {
     const lines = partyBlock[1]
       .split("\n")
       .map((line) => line.trim())
@@ -1430,7 +1452,7 @@ export function extractBuyerProfileFromPo(
     }
   }
 
-  const cinMatch = buyerContactCorpus.match(/\bCIN\s*[:.\-]?\s*([A-Z0-9]{16,22})\b/i);
+  const cinMatch = buyerContactCorpus.match(/\bCIN\s*No?\.?\s*[:.\-]?\s*([A-Z0-9]{16,22})\b/i);
   const cin = cinMatch?.[1]
     ? { value: cinMatch[1].toUpperCase(), confidence: 0.9 }
     : emptyField();

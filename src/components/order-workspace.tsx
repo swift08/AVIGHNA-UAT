@@ -1305,7 +1305,7 @@ export function OrderTable({
               {rows.length} orders in this view
             </p>
           </div>
-          {hasPermission("orders.create") && (
+          {hasPermission("orders.create") && !customerPoFirst && (
             <Button
               size="sm"
               className="h-8 gap-1.5 text-xs font-semibold"
@@ -1317,7 +1317,7 @@ export function OrderTable({
           )}
         </div>
       )}
-      {!compact && isSales && hasPermission("orders.create") ? (
+      {!compact && isSales && hasPermission("orders.create") && !customerPoFirst ? (
         <div className="orders-sales-actions">
           <Button
             size="sm"

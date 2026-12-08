@@ -859,6 +859,27 @@ export function ModuleWorkspace({
   const [poPdfFile, setPoPdfFile] = useState<File | null>(null);
   const [poReading, setPoReading] = useState(false);
   const [poExtractDraft, setPoExtractDraft] = useState<CustomerPoReadResult | null>(null);
+  const [poExtractEditing, setPoExtractEditing] = useState(false);
+  const updatePoExtractField = (key: keyof CustomerPoReadResult, value: string) => {
+    setPoExtractDraft((current) => {
+      if (!current) return current;
+      if (key === "customerName") {
+        const matched = dbCustomers.find(
+          (customer) => customer.name.trim().toLowerCase() === value.trim().toLowerCase(),
+        );
+        return {
+          ...current,
+          customerName: value,
+          customerId: matched?.id || "",
+          needsCustomerCreate: Boolean(value.trim() && !matched),
+        };
+      }
+      if (key === "productName" || key === "productCode") {
+        return { ...current, [key]: value, productId: "" };
+      }
+      return { ...current, [key]: value };
+    });
+  };
   const [poFieldsReady, setPoFieldsReady] = useState(false);
   const [poExtractHint, setPoExtractHint] = useState("");
   const [custProductId, setCustProductId] = useState("");
@@ -13651,6 +13672,7 @@ export function ModuleWorkspace({
           if (!open) {
             setPoReading(false);
             setPoExtractDraft(null);
+            setPoExtractEditing(false);
             setPoFieldsReady(false);
             setPoExtractHint("");
           }
@@ -13773,6 +13795,7 @@ export function ModuleWorkspace({
                   const next = e.target.value as "customer_po" | "verbal";
                   setPoSource(next);
                   setPoExtractDraft(null);
+                  setPoExtractEditing(false);
                   setPoFieldsReady(next === "verbal");
                   setPoExtractHint("");
                   if (next === "verbal") setPoPdfFile(null);
@@ -13795,6 +13818,7 @@ export function ModuleWorkspace({
                     e.target.value = "";
                     setPoPdfFile(file);
                     setPoExtractDraft(null);
+                    setPoExtractEditing(false);
                     setPoFieldsReady(false);
                     setPoExtractHint("");
                     setPoCustomerId("");
@@ -13848,7 +13872,18 @@ export function ModuleWorkspace({
 
             {poSource === "customer_po" && !poReading && poExtractDraft && !poFieldsReady && (
               <div className="space-y-3 rounded-lg border border-border bg-muted/15 p-4">
-                <p className="text-sm font-semibold text-foreground">Extracted from PO</p>
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-sm font-semibold text-foreground">Extracted from PO</p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-8 shrink-0 text-xs"
+                    onClick={() => setPoExtractEditing((editing) => !editing)}
+                  >
+                    {poExtractEditing ? "Done editing" : "Edit details"}
+                  </Button>
+                </div>
                 {poExtractDraft.warning ? (
                   <p className="text-[11px] text-amber-700 dark:text-amber-400">
                     {poExtractDraft.warning}
@@ -13999,6 +14034,48 @@ export function ModuleWorkspace({
                     </>
                   )}
                 </dl>
+                {poExtractEditing && (
+                  <div className="grid grid-cols-1 gap-3 border-t border-border pt-3 sm:grid-cols-2">
+                    {[
+                      { label: "Customer / buyer", key: "customerName", type: "text" },
+                      { label: "PO number", key: "poNumber", type: "text" },
+                      { label: "PO date", key: "poDate", type: "date" },
+                      { label: "PO validity", key: "poValidity", type: "text" },
+                      { label: "Product", key: "productName", type: "text" },
+                      { label: "Product code", key: "productCode", type: "text" },
+                      { label: "Quantity", key: "quantity", type: "number" },
+                      { label: "Unit", key: "unit", type: "text" },
+                      { label: "Rate (₹)", key: "rate", type: "number" },
+                      { label: "Taxable value", key: "lineAmount", type: "number" },
+                      { label: "Total value", key: "poNetAmount", type: "number" },
+                      { label: "GST amount", key: "poGstAmount", type: "number" },
+                      { label: "GST split", key: "poGstBreakdown", type: "text" },
+                      { label: "GSTIN", key: "gstin", type: "text" },
+                      { label: "Email", key: "email", type: "email" },
+                      { label: "Phone", key: "phone", type: "tel" },
+                      { label: "Website", key: "website", type: "text" },
+                      { label: "CIN", key: "cin", type: "text" },
+                    ].map((field) => (
+                      <label key={field.key} className="drawer-field">
+                        {field.label}
+                        <input
+                          type={field.type}
+                          step={field.type === "number" ? "any" : undefined}
+                          value={String(poExtractDraft[field.key as keyof CustomerPoReadResult] || "")}
+                          onChange={(event) => updatePoExtractField(field.key as keyof CustomerPoReadResult, event.target.value)}
+                        />
+                      </label>
+                    ))}
+                    <label className="drawer-field sm:col-span-2">
+                      Address
+                      <textarea
+                        rows={3}
+                        value={poExtractDraft.address || ""}
+                        onChange={(event) => updatePoExtractField("address", event.target.value)}
+                      />
+                    </label>
+                  </div>
+                )}
                 {poExtractDraft.catalogNote ? (
                   <p className="text-[11px] text-muted-foreground">{poExtractDraft.catalogNote}</p>
                 ) : null}
@@ -14112,35 +14189,40 @@ export function ModuleWorkspace({
                           setPoSaving(false);
                         }
                       } else if (
-                        draft.needsCustomerUpdate &&
                         draft.customerId &&
-                        (draft.customerUpdateFields?.length || 0) > 0
+                        [draft.phone, draft.email, draft.address, draft.gstin, draft.cin, draft.website]
+                          .some((value) => Boolean(value?.trim()))
                       ) {
                         setPoSaving(true);
                         try {
                           const existing = dbCustomers.find((c) => c.id === draft.customerId);
-                          const fields = new Set(draft.customerUpdateFields || []);
-                          const noteParts = [existing?.notes || ""];
-                          if (fields.has("GSTIN") && draft.gstin) {
+                          const fields = new Set<string>();
+                          if (draft.phone) fields.add("phone");
+                          if (draft.email) fields.add("email");
+                          if (draft.address) fields.add("address");
+                          if (draft.gstin) fields.add("GSTIN");
+                          if (draft.cin) fields.add("CIN");
+                          if (draft.website) fields.add("website");
+                          const noteParts = (existing?.notes || "")
+                            .split("·")
+                            .map((part) => part.trim())
+                            .filter((part) => part && !/^(GSTIN|CIN|Web):/i.test(part));
+                          if (draft.gstin) {
                             noteParts.push(`GSTIN: ${draft.gstin}`);
                           }
-                          if (fields.has("CIN") && draft.cin) {
+                          if (draft.cin) {
                             noteParts.push(`CIN: ${draft.cin}`);
                           }
-                          if (fields.has("website") && draft.website) {
+                          if (draft.website) {
                             noteParts.push(`Web: ${draft.website}`);
                           }
-                          const nextNotes = noteParts
-                            .map((p) => p.trim())
-                            .filter(Boolean)
-                            .join(" · ");
+                          const nextNotes = noteParts.join(" · ");
                           await updateCustomer({
                             id: draft.customerId,
+                            name: draft.customerName.trim() || existing?.name,
                             phone: fields.has("phone") ? draft.phone || undefined : undefined,
                             email: fields.has("email") ? draft.email || undefined : undefined,
-                            address: fields.has("address")
-                              ? draft.address || undefined
-                              : undefined,
+                            address: fields.has("address") ? draft.address || undefined : undefined,
                             notes:
                               fields.has("GSTIN") || fields.has("CIN") || fields.has("website")
                                 ? nextNotes
