@@ -11796,13 +11796,17 @@ export function ModuleWorkspace({
                       )}
                     </div>
 
-                    <label className="drawer-field">
-                      Product / Description of Goods <span className="text-destructive">*</span>
-                      <select
+                    <div className="drawer-field">
+                      <span>
+                        Product / Description of Goods <span className="text-destructive">*</span>
+                      </span>
+                      <SearchableSelect
                         required
                         value={line.productId}
-                        onChange={(e) => {
-                          const nextId = e.target.value;
+                        placeholder="Select product description…"
+                        searchPlaceholder="Search product name or code…"
+                        emptyText="No matching catalog products"
+                        onChange={(nextId) => {
                           const matched = dbProducts.find((p) => p.id === nextId);
                           setPoPdfPreviewLineKey(line.key);
                           updatePoLine(line.key, {
@@ -11818,22 +11822,21 @@ export function ModuleWorkspace({
                           });
                           if (!matched) setPoProductPdfs([]);
                         }}
-                      >
-                        <option value="">Select product description…</option>
-                        {dbProducts
+                        options={dbProducts
                           .filter(
                             (p) =>
-                              poCompany === "all" ||
-                              p.company_id === poCompany ||
-                              p.company_id === "all",
+                              Boolean(p.id) &&
+                              (poCompany === "all" ||
+                                p.company_id === poCompany ||
+                                p.company_id === "all"),
                           )
-                          .map((p) => (
-                            <option key={p.id || p.code} value={p.id || ""}>
-                              {p.name} · {p.code}
-                            </option>
-                          ))}
-                      </select>
-                    </label>
+                          .map((p) => ({
+                            value: p.id || "",
+                            label: `${p.name} · ${p.code}`,
+                            keywords: `${p.name} ${p.code} ${p.category || ""}`,
+                          }))}
+                      />
+                    </div>
 
                     {line.productId &&
                       (poPdfPreviewLineKey === line.key ||
