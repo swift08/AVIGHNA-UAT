@@ -787,6 +787,7 @@ export function ModuleWorkspace({
   const [invoiceStatusFilter, setInvoiceStatusFilter] = useState("All statuses");
   const [invoiceDateFilter, setInvoiceDateFilter] = useState("All dates");
   const [invoiceOverdueOnly, setInvoiceOverdueOnly] = useState(false);
+  const [accountsPaymentFilter, setAccountsPaymentFilter] = useState("All");
 
   // Ready to invoice states
   const [readyToInvoiceSearch, setReadyToInvoiceSearch] = useState("");
@@ -3595,8 +3596,23 @@ export function ModuleWorkspace({
 
   useEffect(() => {
     if (module !== "accounts" || !isSalesCollector) return;
-    if (tab === "Overview" || tab === "All sections" || tab === "Receivables") {
+    if (
+      tab === "Overview" ||
+      tab === "All sections" ||
+      tab === "Receivables" ||
+      tab === "Payables" ||
+      tab === "Payment Collections"
+    ) {
       setTab("Payments due");
+    }
+  }, [module, isSalesCollector, tab]);
+
+  useEffect(() => {
+    if (module !== "accounts" || isSalesCollector) return;
+    if (tab === "Payment Collections" || tab === "Receivables" || tab === "Payables") {
+      setTab("Payment collection");
+    } else if (tab === "Dispatch inbox" || tab === "Issued invoices") {
+      setTab("Dispatch & invoices");
     }
   }, [module, isSalesCollector, tab]);
 
@@ -3902,15 +3918,12 @@ export function ModuleWorkspace({
                   ? ["Orders & Customer POs", "Customer Profiles"]
                   : module === "accounts"
                     ? isSalesCollector
-                      ? ["Payments due", "Payment Collections"]
+                      ? ["Payments due"]
                       : [
                           "All sections",
-                          "Receivables",
-                          "Payables",
+                          "Payment collection",
                           "Ready to invoice",
-                          "Dispatch inbox",
-                          "Issued invoices",
-                          "Payment Collections",
+                          "Dispatch & invoices",
                         ]
                     : module === "analytics"
                       ? isSupervisor
@@ -3973,8 +3986,10 @@ export function ModuleWorkspace({
                     return <FileCheck2 className="size-3.5" />;
                   case "Payables":
                     return <Scale className="size-3.5" />;
-                  case "Payment Collections":
+                  case "Payment collection":
                     return <IndianRupee className="size-3.5" />;
+                  case "Dispatch & invoices":
+                    return <Truck className="size-3.5" />;
                   case "Payments due":
                     return <Clock className="size-3.5" />;
                   case "Awaiting Invoicing":
@@ -5088,6 +5103,26 @@ export function ModuleWorkspace({
         })()
       ) : module === "accounts" ? (
         <>
+          {tab === "Payment collection" && !isSalesCollector && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-muted/20 px-4 py-3">
+              <div>
+                <p className="text-sm font-semibold">Payment collection</p>
+                <p className="text-xs text-muted-foreground">View customer receivables and supplier payables together, or filter by payment direction.</p>
+              </div>
+              <label className="flex items-center gap-2 text-xs font-medium">
+                Show
+                <select
+                  value={accountsPaymentFilter}
+                  onChange={(event) => setAccountsPaymentFilter(event.target.value)}
+                  className="min-w-40 rounded-lg border border-border bg-background px-3 py-2 text-xs"
+                >
+                  <option value="All">All payments</option>
+                  <option value="Receivables">Receivables · customers</option>
+                  <option value="Payables">Payables · suppliers</option>
+                </select>
+              </label>
+            </div>
+          )}
           {/* INVOICES & FINANCE DESK KPIS */}
           <div className="kpi-grid">
             {isSalesCollector ? (
@@ -5188,7 +5223,9 @@ export function ModuleWorkspace({
           )}
 
           {/* RECEIVABLES (CUSTOMER SALES INVOICES) */}
-          {!isSalesCollector && (tab === "Receivables" || tab === "Overview") && (
+          {!isSalesCollector &&
+            (tab === "Overview" ||
+              (tab === "Payment collection" && accountsPaymentFilter !== "Payables")) && (
             <section className="panel mb-6">
               <div className="panel-head flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                 <div>
@@ -5287,7 +5324,9 @@ export function ModuleWorkspace({
           )}
 
           {/* PAYABLES (SUPPLIER POs & PURCHASE INVOICES) */}
-          {!isSalesCollector && tab === "Payables" && (
+          {!isSalesCollector &&
+            (tab === "Payables" ||
+              (tab === "Payment collection" && accountsPaymentFilter !== "Receivables")) && (
             <section className="panel mb-6">
               <div className="panel-head flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                 <div>
@@ -5536,7 +5575,7 @@ export function ModuleWorkspace({
           )}
 
           {/* SECTION 2: DISPATCH INBOX */}
-          {canGenerateInvoices && (tab === "All sections" || tab === "Dispatch inbox") && (
+          {canGenerateInvoices && (tab === "All sections" || tab === "Dispatch & invoices") && (
             <section className="panel mb-6">
               <div className="panel-head flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                 <div>
@@ -5643,6 +5682,7 @@ export function ModuleWorkspace({
           {(tab === "All sections" ||
             tab === "Issued invoices" ||
             tab === "Receivables" ||
+            tab === "Dispatch & invoices" ||
             tab === "Payments due") && (
             <section className="panel mb-6">
               <div className="panel-head flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
@@ -6002,66 +6042,6 @@ export function ModuleWorkspace({
               </section>
             )}
 
-          {/* SECTION 5: PAYMENT COLLECTIONS */}
-          {(tab === "All sections" || tab === "Payment Collections") && (
-            <section className="panel">
-              <div className="panel-head">
-                <h2 className="panel-title">Payment Collections & Receipts</h2>
-                <span className="text-xs text-muted-foreground">
-                  {dbPayments.length} recorded payments
-                </span>
-              </div>
-              <div className="table-scroll">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>PAYMENT ID / REF</th>
-                      <th>INVOICE #</th>
-                      <th>PAYMENT METHOD</th>
-                      <th>REFERENCE NUMBER</th>
-                      <th>AMOUNT</th>
-                      <th>RECORDED AT</th>
-                      <th>STATUS</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {dbPayments.map((p, idx) => (
-                      <tr key={p.id || idx}>
-                        <td className="font-mono text-xs font-semibold">
-                          RCP-{String(idx + 1).padStart(4, "0")}
-                        </td>
-                        <td className="font-semibold">#{p.invoice_id}</td>
-                        <td>
-                          <span className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded bg-muted/60 border border-border">
-                            <CreditCard className="size-3 text-primary" />
-                            {p.payment_method}
-                          </span>
-                        </td>
-                        <td className="text-xs font-mono">{p.reference_number || "—"}</td>
-                        <td className="font-semibold text-emerald-600 dark:text-emerald-400">
-                          {money(p.amount)}
-                        </td>
-                        <td className="text-xs text-muted-foreground">
-                          {p.created_at ? new Date(p.created_at).toLocaleDateString() : "Today"}
-                        </td>
-                        <td>
-                          <span className="status success">Settled</span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-                {dbPayments.length === 0 && (
-                  <div className="p-8 text-center text-muted-foreground">
-                    <p className="font-medium text-sm">No payment collections recorded yet.</p>
-                    <p className="text-xs mt-1">
-                      When clients pay against invoices, records will appear in this ledger.
-                    </p>
-                  </div>
-                )}
-              </div>
-            </section>
-          )}
         </>
       ) : module === "credit" ? (
         <>
@@ -13561,6 +13541,16 @@ export function ModuleWorkspace({
                     <dt className="shrink-0 text-muted-foreground">PO date</dt>
                     <dd className="text-right font-medium">{poExtractDraft.poDate || "—"}</dd>
                   </div>
+                  {poExtractDraft.poValidity ? (
+                    <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 flex justify-between gap-3">
+                      <dt className="shrink-0 font-semibold text-amber-800 dark:text-amber-300">
+                        PO validity
+                      </dt>
+                      <dd className="text-right font-semibold text-amber-900 dark:text-amber-200">
+                        {poExtractDraft.poValidity}
+                      </dd>
+                    </div>
+                  ) : null}
                   <div className="flex justify-between gap-3">
                     <dt className="shrink-0 text-muted-foreground">Product (from PDF)</dt>
                     <dd className="text-right font-medium break-words">

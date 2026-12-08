@@ -895,7 +895,10 @@ export function extractCustomerPoFields(text: string): {
       const qn = parseQuantityNumber(hsnRow[2]);
       const rn = parseQuantityNumber(hsnRow[4]);
       if (!productName.value && rawName) {
-        productName = { value: normalizeCustomerPoProductName(rawName) || rawName, confidence: 0.9 };
+        productName = {
+          value: rawName.replace(/\s*\(/g, " ("),
+          confidence: 0.9,
+        };
       }
       if (!quantity.value && qn > 0 && qn <= 500000) {
         quantity = { value: String(qn), confidence: 0.92 };
@@ -1243,6 +1246,10 @@ export function extractBuyerProfileFromPo(
     };
   }
   const corpus = softenPoOcrText(text);
+  const partyBlock = corpus.match(
+    /Party\s*Name\s*&\s*Address\s*[:.\-]*\s*\n+([\s\S]{0,300}?)(?=\n\s*(?:GSTIN|GST\s*No|Purchase\s*Order\s*No|PO\s*No))/i,
+  );
+  const buyerContactCorpus = partyBlock?.[1] || corpus;
   const nameHint = (buyerNameHint || "").trim();
 
   let name = nameHint
@@ -1286,7 +1293,7 @@ export function extractBuyerProfileFromPo(
   const EMAIL_TOKEN_SRC =
     "([A-Z0-9._%+-]+@[A-Z0-9.-]+\\.(?:com|co\\.in|net|org|in|io|biz|info))";
   let email = emptyField();
-  const labeledEmail = corpus.match(
+  const labeledEmail = buyerContactCorpus.match(
     new RegExp(
       `(?:Billing|Accounts|E-?mail|Purchase\\s*E-?mail)\\s*[:.\\-]?\\s*${EMAIL_TOKEN_SRC}`,
       "i",
@@ -1296,7 +1303,9 @@ export function extractBuyerProfileFromPo(
     email = { value: labeledEmail[1], confidence: 0.9 };
   }
   if (!email.value) {
-    const emails = [...corpus.matchAll(new RegExp(EMAIL_TOKEN_SRC, "gi"))].map((m) => m[1]!);
+    const emails = [...buyerContactCorpus.matchAll(new RegExp(EMAIL_TOKEN_SRC, "gi"))].map(
+      (m) => m[1]!,
+    );
     const preferred =
       emails.find((e) => /purchase|billing|accounts|order|info@/i.test(e)) ||
       emails.find((e) => !/ganesh|asianapex|shashiachar|gmail\.com/i.test(e)) ||
@@ -1306,16 +1315,16 @@ export function extractBuyerProfileFromPo(
 
   // Phone: mobile first; then landline (e.g. +91 80 22157444)
   let phone = emptyField();
-  const phoneNo = corpus.match(/Phone\s*No\.?\s*[:.\-]?\s*([6-9]\d{9})\b/i);
+  const phoneNo = buyerContactCorpus.match(/Phone\s*No\.?\s*[:.\-]?\s*([6-9]\d{9})\b/i);
   if (phoneNo?.[1]) phone = { value: phoneNo[1], confidence: 0.9 };
   if (!phone.value) {
-    const tel = corpus.match(
+    const tel = buyerContactCorpus.match(
       /(?:Tel|Mobile|Phone)\s*(?:No\.?)?\s*[:.\-]?\s*(?:\+91[\s-]?)?([6-9]\d{9})\b/i,
     );
     if (tel?.[1]) phone = { value: tel[1], confidence: 0.8 };
   }
   if (!phone.value) {
-    const landline = corpus.match(
+    const landline = buyerContactCorpus.match(
       /(?:Tel|Phone|Fax)\s*[:.\-]?\s*(?:\+91[\s-]?)?(0?\d{2,4}[\s-]?\d{6,8})\b/i,
     );
     if (landline?.[1]) {
@@ -1328,10 +1337,20 @@ export function extractBuyerProfileFromPo(
 
   // Registered Office / Bill To address for the buyer
   let address = emptyField();
+  if (partyBlock?.[1]) {
+    const lines = partyBlock[1]
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .filter((line) => !name.value || line.toLowerCase() !== name.value.toLowerCase());
+    if (lines.length) {
+      address = { value: lines.join(", ").replace(/\s+/g, " "), confidence: 0.94 };
+    }
+  }
   const regOff = corpus.match(
     /Registered\s*Office\s*[:.\-]?\s*([^\n]{15,160})/i,
   );
-  if (regOff?.[1] && !isOwnVendorName(regOff[1])) {
+  if (!address.value && regOff?.[1] && !isOwnVendorName(regOff[1])) {
     address = { value: regOff[1].replace(/\s+/g, " ").trim(), confidence: 0.9 };
   }
   if (!address.value) {
@@ -1377,12 +1396,12 @@ export function extractBuyerProfileFromPo(
     }
   }
 
-  const cinMatch = corpus.match(/\bCIN\s*[:.\-]?\s*([A-Z0-9]{16,22})\b/i);
+  const cinMatch = buyerContactCorpus.match(/\bCIN\s*[:.\-]?\s*([A-Z0-9]{16,22})\b/i);
   const cin = cinMatch?.[1]
     ? { value: cinMatch[1].toUpperCase(), confidence: 0.9 }
     : emptyField();
 
-  const webMatch = corpus.match(
+  const webMatch = buyerContactCorpus.match(
     /(?:Web\s*[:.\-]?\s*|www\.)((?:www\.)?[A-Z0-9.-]+\.[A-Z]{2,})/i,
   );
   const website = webMatch?.[1]
