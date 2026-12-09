@@ -31,7 +31,14 @@ import {
   fetchPayments,
   fetchAllSupplierPayments,
 } from "@/lib/erp-service";
-import { buildTallyImportXml, type TallyExportKind } from "@/lib/tally-xml-export";
+import {
+  buildTallyImportXml,
+  buildTallyMastersImportXml,
+  type TallyExportKind,
+  type TallyLedgerMaster,
+  type TallyStockItemMaster,
+  type TallyUnitMaster,
+} from "@/lib/tally-xml-export";
 import {
   DOCUMENT_CATEGORIES,
   deleteDocument,
@@ -46,6 +53,18 @@ function formatSize(bytes: number): string {
   if (!bytes || bytes < 1024) return `${bytes || 0} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function downloadXmlFile(contents: string, filename: string) {
+  const blob = new Blob([contents], { type: "application/xml;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function DocumentsWorkspace({ tallyExportPage = false }: { tallyExportPage?: boolean }) {
@@ -247,20 +266,86 @@ export function DocumentsWorkspace({ tallyExportPage = false }: { tallyExportPag
         toast.error("No matching transactions to export");
         return;
       }
-      const blob = new Blob([result.xml], { type: "application/xml;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `tally-${companyId}-${new Date().toISOString().slice(0, 10)}.xml`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const exportDate = new Date().toISOString().slice(0, 10);
+      if (demoData) {
+        const ledgers: TallyLedgerMaster[] = [];
+        const stockItemsByKey = new Map<string, TallyStockItemMaster>();
+        const unitsByName = new Map<string, TallyUnitMaster>();
+        const addUnit = (rawUnit: string) => {
+          const unitName = rawUnit.trim() || "Kg";
+          const key = unitName.toLowerCase();
+          if (!unitsByName.has(key)) {
+            unitsByName.set(key, {
+              name: unitName,
+              formalName: unitName.toLowerCase() === "kg" ? "Kilogram" : unitName,
+              decimalPlaces: 2,
+            });
+          }
+          return unitName;
+        };
+        const addStockItem = (name: string, unit: string) => {
+          const itemName = name.trim();
+          const unitName = addUnit(unit);
+          if (itemName) stockItemsByKey.set(`${itemName.toLowerCase()}|${unitName.toLowerCase()}`, { name: itemName, unit: unitName });
+        };
+
+        if (exportSelection.customerOrders || exportSelection.receivables) {
+          const customers = new Set([
+            ...demoData.customerOrders.map((order) => order.customer_name),
+            ...demoData.invoices.map((invoice) => invoice.customer_name),
+          ]);
+          for (const name of customers) ledgers.push({ name, parent: "Sundry Debtors" });
+        }
+        if (exportSelection.purchaseOrders || exportSelection.payables) {
+          const suppliers = new Set([
+            ...demoData.purchaseOrders.map((order) => order.supplier_name),
+            ...demoData.supplierPayments.map((payment) => payment.supplier_name),
+          ]);
+          for (const name of suppliers) ledgers.push({ name, parent: "Sundry Creditors" });
+        }
+        if (exportSelection.customerOrders || exportSelection.receivables) {
+          ledgers.push({ name: salesLedger.trim() || "Sales", parent: "Sales Accounts" });
+        }
+        if (exportSelection.purchaseOrders || exportSelection.payables) {
+          ledgers.push({ name: purchaseLedger.trim() || "Purchase", parent: "Purchase Accounts" });
+        }
+        if (exportSelection.customerOrders || exportSelection.purchaseOrders) {
+          if (exportSelection.customerOrders) {
+            for (const order of demoData.customerOrders) {
+              for (const line of order.line_items || []) addStockItem(line.product_name, line.unit || "Kg");
+            }
+          }
+          if (exportSelection.purchaseOrders) {
+            for (const order of demoData.purchaseOrders) addStockItem(order.product_name, order.unit || "Kg");
+          }
+        }
+        if (exportSelection.receivables || exportSelection.payables) {
+          const hasNonCashPayments =
+            (exportSelection.receivables && demoData.customerPayments.some((payment) => !/cash/i.test(payment.payment_method))) ||
+            (exportSelection.payables && demoData.supplierPayments.some((payment) => !/cash/i.test(payment.payment_method)));
+          const hasCashPayments =
+            (exportSelection.receivables && demoData.customerPayments.some((payment) => /cash/i.test(payment.payment_method))) ||
+            (exportSelection.payables && demoData.supplierPayments.some((payment) => /cash/i.test(payment.payment_method)));
+          if (hasNonCashPayments) ledgers.push({ name: bankLedger.trim() || "Bank", parent: "Bank Accounts" });
+          if (hasCashPayments) ledgers.push({ name: cashLedger.trim() || "Cash", parent: "Cash-in-Hand" });
+        }
+        const uniqueLedgers = [...new Map(ledgers.map((ledger) => [`${ledger.name.toLowerCase()}|${ledger.parent.toLowerCase()}`, ledger])).values()];
+        const mastersXml = buildTallyMastersImportXml({
+          companyName,
+          ledgers: uniqueLedgers,
+          stockItems: [...stockItemsByKey.values()],
+          units: [...unitsByName.values()],
+        });
+        downloadXmlFile(mastersXml, `tally-masters-${companyId}-${exportDate}.xml`);
+      }
+      downloadXmlFile(result.xml, `tally-transactions-${companyId}-${exportDate}.xml`);
       setExportOpen(false);
       toast.success(`Exported ${result.voucherCount} Tally vouchers`, {
         description: result.skippedOrderCount
           ? `${result.skippedOrderCount} customer order(s) without saved item lines were skipped.`
-          : "XML file downloaded. Import it in TallyPrime under Import → Transactions.",
+          : demoData
+            ? "Downloaded Masters and Transactions XML. In TallyPrime, import Masters first, then Transactions."
+            : "Transactions XML downloaded. Import it in TallyPrime under Import → Transactions.",
       });
     } catch (err) {
       toast.error("Could not export Tally XML", {
@@ -334,7 +419,7 @@ export function DocumentsWorkspace({ tallyExportPage = false }: { tallyExportPag
         <span>
           <span className="block text-xs font-semibold">Export demo transactions only</span>
           <span className="mt-0.5 block text-[11px] text-muted-foreground">
-            Exports 6 linked sample vouchers for Asian Apex, dated 9 Dec 2026, without including saved company transactions. Available only when Asian Apex is selected; these samples are never saved as business records.
+            Downloads a Masters XML and a Transactions XML for the 6 Asian Apex sample vouchers dated 9 Dec 2026. Import Masters first, then Transactions. Saved company transactions are not included; samples are never saved as business records.
           </span>
         </span>
       </label>
@@ -374,7 +459,11 @@ export function DocumentsWorkspace({ tallyExportPage = false }: { tallyExportPag
       </details>
 
       <div className="rounded-lg border border-amber-300/70 bg-amber-50/70 p-3 text-[11px] leading-relaxed text-amber-950 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
-        Before importing, make sure the matching customer and supplier ledgers, stock items, units, and ledger names exist in TallyPrime. Then use <strong>Alt+O → Import → Transactions</strong> and select the downloaded XML file.
+        {exportTallyDemoOnly ? (
+          <>For the demo export, import <strong>tally-masters</strong> first with <strong>Alt+O → Import → Masters</strong>, then import <strong>tally-transactions</strong> with <strong>Alt+O → Import → Transactions</strong>. This creates the sample customer, supplier, stock item, unit, and ledgers in the selected TallyPrime company.</>
+        ) : (
+          <>Before importing, make sure the matching customer and supplier ledgers, stock items, units, and ledger names exist in TallyPrime. Then use <strong>Alt+O → Import → Transactions</strong> and select the downloaded XML file.</>
+        )}
         <span className="mt-1 block">Invoice GST ledger splits are exported only when the source records provide them; otherwise, the available total is posted to the selected Sales or Purchase ledger.</span>
       </div>
 

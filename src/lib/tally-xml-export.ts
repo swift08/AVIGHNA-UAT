@@ -27,6 +27,22 @@ export interface TallyExportOptions {
   supplierPayments: DBSupplierPayment[];
 }
 
+export interface TallyLedgerMaster {
+  name: string;
+  parent: string;
+}
+
+export interface TallyStockItemMaster {
+  name: string;
+  unit: string;
+}
+
+export interface TallyUnitMaster {
+  name: string;
+  formalName: string;
+  decimalPlaces: number;
+}
+
 const xml = (value: unknown) =>
   String(value ?? "")
     // This range strips XML 1.0-illegal control characters before escaping values.
@@ -40,6 +56,30 @@ const xml = (value: unknown) =>
 
 const amount = (value: number) => (Number.isFinite(value) ? value : 0).toFixed(2);
 const positiveAmount = (value: number) => Math.abs(Number(value) || 0);
+
+export function buildTallyMastersImportXml(args: {
+  companyName: string;
+  ledgers: TallyLedgerMaster[];
+  stockItems: TallyStockItemMaster[];
+  units: TallyUnitMaster[];
+}): string {
+  const messages = [
+    ...args.units.map(
+      (unit) =>
+        `<TALLYMESSAGE xmlns:UDF="TallyUDF"><UNIT Action="Create">${detailTag("NAME", unit.name)}${detailTag("ISSIMPLEUNIT", "Yes")}${detailTag("ORIGINALNAME", unit.formalName)}${detailTag("DECIMALPLACES", unit.decimalPlaces)}</UNIT></TALLYMESSAGE>`,
+    ),
+    ...args.ledgers.map(
+      (ledger) =>
+        `<TALLYMESSAGE xmlns:UDF="TallyUDF"><LEDGER Action="Create">${detailTag("NAME", ledger.name)}${detailTag("PARENT", ledger.parent)}</LEDGER></TALLYMESSAGE>`,
+    ),
+    ...args.stockItems.map(
+      (item) =>
+        `<TALLYMESSAGE xmlns:UDF="TallyUDF"><STOCKITEM Action="Create">${detailTag("NAME", item.name)}${detailTag("PARENT", "Primary")}${detailTag("BASEUNITS", item.unit)}<NAME.LIST TYPE="String">${detailTag("NAME", item.name)}</NAME.LIST></STOCKITEM></TALLYMESSAGE>`,
+    ),
+  ].join("\n");
+
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER><BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>All Masters</REPORTNAME><STATICVARIABLES><SVCURRENTCOMPANY>${xml(args.companyName)}</SVCURRENTCOMPANY></STATICVARIABLES></REQUESTDESC><REQUESTDATA>${messages}</REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>`;
+}
 
 function inDateRange(
   value: string | null | undefined,
