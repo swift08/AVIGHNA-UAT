@@ -212,6 +212,7 @@ function inventoryEntry(
   line: XmlInventoryLine,
   direction: "in" | "out",
   overrideTotal?: number,
+  orderDueDate?: string | null,
 ): string {
   const qty = Math.max(0, Number(line.quantity) || 0);
   const unit = line.unit || "units";
@@ -219,7 +220,11 @@ function inventoryEntry(
     overrideTotal ?? line.total_price ?? qty * (Number(line.unit_price) || 0),
   );
   const rate = qty > 0 ? total / qty : Number(line.unit_price) || 0;
-  return `<ALLINVENTORYENTRIES.LIST>${detailTag("STOCKITEMNAME", line.product_name)}${detailTag("ISDEEMEDPOSITIVE", direction === "out" ? "No" : "Yes")}${detailTag("RATE", `${amount(rate)}/${unit}`)}${detailTag("AMOUNT", amount(total))}${detailTag("ACTUALQTY", `${qty} ${unit}`)}${detailTag("BILLEDQTY", `${qty} ${unit}`)}</ALLINVENTORYENTRIES.LIST>`;
+  // TallyPrime requires ORDERDUEDATE inside the inventory line for PO / Sales Order.
+  const due = orderDueDate?.trim()
+    ? detailTag("ORDERDUEDATE", tallyOrderDate(orderDueDate))
+    : "";
+  return `<ALLINVENTORYENTRIES.LIST>${detailTag("STOCKITEMNAME", line.product_name)}${detailTag("ISDEEMEDPOSITIVE", direction === "out" ? "No" : "Yes")}${detailTag("RATE", `${amount(rate)}/${unit}`)}${detailTag("AMOUNT", amount(total))}${detailTag("ACTUALQTY", `${qty} ${unit}`)}${detailTag("BILLEDQTY", `${qty} ${unit}`)}${due}</ALLINVENTORYENTRIES.LIST>`;
 }
 
 export function buildTallyImportXml(options: TallyExportOptions): {
@@ -244,20 +249,18 @@ export function buildTallyImportXml(options: TallyExportOptions): {
           party: po.supplier_name,
           narration: `Supplier purchase order ${po.id}`,
           view: "Invoice Voucher View",
-          contents:
-            inventoryEntry(
-              {
-                product_name: po.product_name,
-                quantity: Number(po.quantity) || 0,
-                unit: po.unit || "units",
-                unit_price: Number(po.unit_price) || 0,
-                total_price: Number(po.total_amount) || 0,
-              },
-              "in",
-            ) +
-            (po.eta
-              ? `<ORDERDUEDATE P="${xml(tallyOrderDate(po.eta))}">${xml(tallyOrderDate(po.eta))}</ORDERDUEDATE>`
-              : ""),
+          contents: inventoryEntry(
+            {
+              product_name: po.product_name,
+              quantity: Number(po.quantity) || 0,
+              unit: po.unit || "units",
+              unit_price: Number(po.unit_price) || 0,
+              total_price: Number(po.total_amount) || 0,
+            },
+            "in",
+            undefined,
+            po.eta || po.created_at,
+          ),
         }),
       );
     }
@@ -273,9 +276,7 @@ export function buildTallyImportXml(options: TallyExportOptions): {
         skippedOrderCount++;
         continue;
       }
-      const due = order.expected_delivery
-        ? `<ORDERDUEDATE P="${xml(tallyOrderDate(order.expected_delivery))}">${xml(tallyOrderDate(order.expected_delivery))}</ORDERDUEDATE>`
-        : "";
+      const due = order.expected_delivery || order.created_at;
       vouchers.push(
         voucher({
           type: "Sales Order",
@@ -285,7 +286,7 @@ export function buildTallyImportXml(options: TallyExportOptions): {
           party: order.customer_name,
           narration: `Customer order ${order.id}${order.customer_po_number ? ` · Customer PO ${order.customer_po_number}` : ""}`,
           view: "Invoice Voucher View",
-          contents: lines.map((line) => inventoryEntry(line, "out")).join("") + due,
+          contents: lines.map((line) => inventoryEntry(line, "out", undefined, due)).join(""),
         }),
       );
     }
