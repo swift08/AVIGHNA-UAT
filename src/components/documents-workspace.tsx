@@ -65,7 +65,7 @@ export function DocumentsWorkspace({ tallyExportPage = false }: { tallyExportPag
   const [tallyCompanyName, setTallyCompanyName] = useState("");
   const [exportFromDate, setExportFromDate] = useState("");
   const [exportToDate, setExportToDate] = useState("");
-  const [includeTallyDemoData, setIncludeTallyDemoData] = useState(false);
+  const [exportTallyDemoOnly, setExportTallyDemoOnly] = useState(false);
   const [exportBusy, setExportBusy] = useState(false);
   const [exportSelection, setExportSelection] = useState<Record<TallyExportKind, boolean>>({
     purchaseOrders: true,
@@ -106,7 +106,7 @@ export function DocumentsWorkspace({ tallyExportPage = false }: { tallyExportPag
   useEffect(() => {
     setExportCompany(company === "all" ? "" : company);
     setTallyCompanyName("");
-    setIncludeTallyDemoData(false);
+    setExportTallyDemoOnly(false);
   }, [company]);
 
   useEffect(() => {
@@ -209,21 +209,23 @@ export function DocumentsWorkspace({ tallyExportPage = false }: { tallyExportPag
     setExportBusy(true);
     try {
       const companyId = exportCompany as CompanyId;
-      const [savedPurchaseOrders, savedCustomerOrders, savedInvoices, savedCustomerPayments, savedSupplierPayments] = await Promise.all([
-        exportSelection.purchaseOrders || exportSelection.payables ? fetchPurchaseOrders(companyId) : Promise.resolve([]),
-        exportSelection.customerOrders ? fetchOrders(companyId) : Promise.resolve([]),
-        exportSelection.receivables ? fetchInvoices(companyId) : Promise.resolve([]),
-        exportSelection.receivables ? fetchPayments(companyId) : Promise.resolve([]),
-        exportSelection.payables ? fetchAllSupplierPayments(companyId) : Promise.resolve([]),
-      ]);
-      const demoData = includeTallyDemoData
+      const demoData = exportTallyDemoOnly
         ? tallyExportDemoTransactions.find((entry) => entry.companyId === companyId)
         : undefined;
-      const purchaseOrders = [...savedPurchaseOrders, ...(demoData?.purchaseOrders || [])];
-      const customerOrders = [...savedCustomerOrders, ...(demoData?.customerOrders || [])];
-      const invoices = [...savedInvoices, ...(demoData?.invoices || [])];
-      const customerPayments = [...savedCustomerPayments, ...(demoData?.customerPayments || [])];
-      const supplierPayments = [...savedSupplierPayments, ...(demoData?.supplierPayments || [])];
+      const savedRecords = exportTallyDemoOnly
+        ? undefined
+        : await Promise.all([
+            exportSelection.purchaseOrders || exportSelection.payables ? fetchPurchaseOrders(companyId) : Promise.resolve([]),
+            exportSelection.customerOrders ? fetchOrders(companyId) : Promise.resolve([]),
+            exportSelection.receivables ? fetchInvoices(companyId) : Promise.resolve([]),
+            exportSelection.receivables ? fetchPayments(companyId) : Promise.resolve([]),
+            exportSelection.payables ? fetchAllSupplierPayments(companyId) : Promise.resolve([]),
+          ]);
+      const purchaseOrders = demoData?.purchaseOrders || savedRecords?.[0] || [];
+      const customerOrders = demoData?.customerOrders || savedRecords?.[1] || [];
+      const invoices = demoData?.invoices || savedRecords?.[2] || [];
+      const customerPayments = demoData?.customerPayments || savedRecords?.[3] || [];
+      const supplierPayments = demoData?.supplierPayments || savedRecords?.[4] || [];
       const companyName = tallyCompanyName.trim() || companies.find((item) => item.id === companyId)?.name || companyId;
       const result = buildTallyImportXml({
         companyName,
@@ -279,7 +281,7 @@ export function DocumentsWorkspace({ tallyExportPage = false }: { tallyExportPag
             onChange={(event) => {
               setExportCompany(event.target.value as CompanyId | "");
               setTallyCompanyName("");
-              setIncludeTallyDemoData(false);
+              setExportTallyDemoOnly(false);
             }}
             required
           >
@@ -324,15 +326,15 @@ export function DocumentsWorkspace({ tallyExportPage = false }: { tallyExportPag
       <label className={`flex cursor-pointer items-start gap-3 rounded-lg border border-border p-3 ${exportCompany !== "asian" ? "opacity-60" : ""}`}>
         <input
           type="checkbox"
-          checked={includeTallyDemoData}
+          checked={exportTallyDemoOnly}
           disabled={exportCompany !== "asian"}
-          onChange={(event) => setIncludeTallyDemoData(event.target.checked)}
+          onChange={(event) => setExportTallyDemoOnly(event.target.checked)}
           className="mt-0.5 size-4 accent-primary"
         />
         <span>
-          <span className="block text-xs font-semibold">Include demo transactions</span>
+          <span className="block text-xs font-semibold">Export demo transactions only</span>
           <span className="mt-0.5 block text-[11px] text-muted-foreground">
-            Adds 6 linked sample vouchers for Asian Apex, dated 9 Dec 2026: purchase order, customer order, sales invoice and receipt, supplier invoice and payment. They are added to this download only and are never saved as business records.
+            Exports 6 linked sample vouchers for Asian Apex, dated 9 Dec 2026, without including saved company transactions. Available only when Asian Apex is selected; these samples are never saved as business records.
           </span>
         </span>
       </label>

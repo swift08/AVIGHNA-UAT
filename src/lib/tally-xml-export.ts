@@ -12,8 +12,8 @@ export type TallyExportKind = "purchaseOrders" | "customerOrders" | "receivables
 
 export interface TallyExportOptions {
   companyName: string;
-  dateFrom?: string;
-  dateTo?: string;
+  dateFrom?: string | undefined;
+  dateTo?: string | undefined;
   selected: Record<TallyExportKind, boolean>;
   salesLedger: string;
   purchaseLedger: string;
@@ -22,7 +22,7 @@ export interface TallyExportOptions {
   purchaseOrders: DBPurchaseOrder[];
   customerOrders: DBOrder[];
   invoices: DBInvoice[];
-  invoiceLookups?: DBInvoice[];
+  invoiceLookups?: DBInvoice[] | undefined;
   customerPayments: DBPayment[];
   supplierPayments: DBSupplierPayment[];
 }
@@ -53,7 +53,7 @@ function inDateRange(
   const day = iso
     ? `${iso[1]}-${iso[2]}-${iso[3]}`
     : dmy
-      ? `${dmy[3]}-${dmy[2]!.padStart(2, "0")}-${dmy[1]!.padStart(2, "0")}`
+      ? `${dmy[3] ?? ""}-${(dmy[2] ?? "").padStart(2, "0")}-${(dmy[1] ?? "").padStart(2, "0")}`
       : (() => {
           const parsed = new Date(source);
           return Number.isNaN(parsed.getTime())
@@ -69,7 +69,9 @@ function tallyDate(value?: string | null): string {
   const iso = value.match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (iso) return `${iso[1]}${iso[2]}${iso[3]}`;
   const dmy = value.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
-  if (dmy) return `${dmy[3]}${dmy[2].padStart(2, "0")}${dmy[1].padStart(2, "0")}`;
+  if (dmy) {
+    return `${dmy[3] ?? ""}${(dmy[2] ?? "").padStart(2, "0")}${(dmy[1] ?? "").padStart(2, "0")}`;
+  }
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime())
     ? new Date().toISOString().slice(0, 10).replace(/-/g, "")
@@ -105,12 +107,12 @@ function ledgerEntry(args: {
   billName?: string;
   billType?: "New Ref" | "Agst Ref";
   bankAllocation?: {
-    date?: string | null;
-    reference?: string | null;
-    partyName?: string;
+    date?: string | null | undefined;
+    reference?: string | null | undefined;
+    partyName?: string | undefined;
     amount: number;
     transactionType: string;
-  };
+  } | undefined;
 }): string {
   const { name, value, deemedPositive, party, billName, billType, bankAllocation } = args;
   const allocation = billName
@@ -131,11 +133,11 @@ function bankTransactionType(method: string): string {
 function voucher(args: {
   type: string;
   id: string;
-  date?: string | null;
-  reference?: string;
-  party?: string;
-  narration?: string;
-  view?: string;
+  date?: string | null | undefined;
+  reference?: string | undefined;
+  party?: string | undefined;
+  narration?: string | undefined;
+  view?: string | undefined;
   contents: string;
 }): string {
   const number = args.id || args.reference || "Exported";
@@ -161,9 +163,9 @@ function orderLines(order: DBOrder): DBOrderLineItem[] {
 type XmlInventoryLine = {
   product_name: string;
   quantity: number;
-  unit?: string | null;
-  unit_price?: number | null;
-  total_price?: number | null;
+  unit?: string | null | undefined;
+  unit_price?: number | null | undefined;
+  total_price?: number | null | undefined;
 };
 
 function inventoryEntry(
