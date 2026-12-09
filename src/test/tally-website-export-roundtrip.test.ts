@@ -48,6 +48,8 @@ describe("website Tally export → Test company", () => {
 
     const tx = buildTallyImportXml({
       companyName: TALLY_COMPANY,
+      companyGstin: "29ACNPY2585M1ZF",
+      companyState: "Karnataka",
       selected,
       salesLedger,
       purchaseLedger,

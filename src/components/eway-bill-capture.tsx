@@ -1,16 +1,18 @@
-import { useEffect, useMemo, useState } from "react";
-import { KeyRound, Loader2, FileCheck2 } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
+import { FileCheck2, Truck, Upload, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { emptyEwayBillDetails, normalizeEwayBillNumber, type EwayBillDetails } from "@/lib/eway-bill";
-import { connectEinvoiceForAck } from "@/lib/einvoice-ack";
+import {
+  emptyEwayBillDetails,
+  normalizeEwayBillNumber,
+  type EwayBillDetails,
+} from "@/lib/eway-bill";
 
 type Props = {
   value: EwayBillDetails;
   onChange: (next: EwayBillDetails) => void;
   defaultGstin?: string;
   orderTotal?: number;
-  /** Draft sales invoice number used for IRP Ack. */
   invoiceId: string;
   invoiceDate?: string;
   orderId: string;
@@ -22,88 +24,54 @@ type Props = {
   igst: number;
 };
 
-export function EwayBillCapture({
-  value,
-  onChange,
-  defaultGstin,
-  orderTotal,
-  invoiceId,
-  invoiceDate,
-  orderId,
-  companyId,
-  placeOfSupply,
-  taxableValue,
-  cgst,
-  sgst,
-  igst,
-}: Props) {
-  const [gstin, setGstin] = useState(defaultGstin || "");
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
-  const [fetching, setFetching] = useState(false);
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("Could not read QR image"));
+    reader.readAsDataURL(file);
+  });
+}
 
-  useEffect(() => {
-    if (defaultGstin && !gstin) setGstin(defaultGstin);
-  }, [defaultGstin, gstin]);
+export function EwayBillCapture({ value, onChange, defaultGstin, orderTotal }: Props) {
+  const qrInputRef = useRef<HTMLInputElement>(null);
+  const [qrName, setQrName] = useState("");
 
   const patch = (partial: Partial<EwayBillDetails>) => onChange({ ...value, ...partial });
 
   const thresholdHint = useMemo(() => {
     if (typeof orderTotal !== "number") return "";
     return orderTotal > 50000
-      ? "Bill is above ₹50,000 — e-Invoice / e-Way acknowledgment is usually required."
-      : "Bill is ₹50,000 or less — acknowledgment is optional.";
+      ? "Bill is above ₹50,000 — e-Way Bill is usually required."
+      : "Bill is ₹50,000 or less — e-Way Bill is optional.";
   }, [orderTotal]);
 
-  const connectForAck = async () => {
-    if (!invoiceId.trim()) {
-      toast.error("Enter the sales invoice number first");
+  const qrPreview =
+    value.signedQrPayload?.startsWith("data:image/") || value.qrPayload?.startsWith("data:image/")
+      ? value.signedQrPayload || value.qrPayload
+      : "";
+
+  const onQrFile = async (file: File | null) => {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      toast.error("Upload a QR image (PNG / JPG)");
       return;
     }
-    if (!gstin.trim() || !username.trim() || !password) {
-      toast.error("Enter company GSTIN, portal ID and password");
+    if (file.size > 2_500_000) {
+      toast.error("QR image must be under 2.5 MB");
       return;
     }
-    setFetching(true);
     try {
-      const ewbNo = normalizeEwayBillNumber(value.billNumber);
-      const res = await connectEinvoiceForAck({
-        data: {
-          gstin: gstin.trim(),
-          username: username.trim(),
-          password,
-          invoiceId: invoiceId.trim(),
-          invoiceDate: invoiceDate || new Date().toISOString().slice(0, 10),
-          orderId,
-          companyId,
-          placeOfSupply,
-          taxableValue,
-          cgst,
-          sgst,
-          igst,
-          grandTotal: typeof orderTotal === "number" ? orderTotal : taxableValue + cgst + sgst + igst,
-          ...(ewbNo ? { ewbNo } : {}),
-        },
+      const dataUrl = await readFileAsDataUrl(file);
+      setQrName(file.name);
+      patch({
+        signedQrPayload: dataUrl,
+        qrPayload: dataUrl,
+        fetchedFromPortal: false,
       });
-      if (!res.ok) {
-        toast.error(res.error);
-        return;
-      }
-      onChange({
-        ...value,
-        ...res.details,
-        needed: true,
-        fetchedFromPortal: true,
-      });
-      setPassword("");
-      toast.success("e-Invoice ACK received", {
-        description: `AckNo ${res.details.ackNo}${res.source === "mock" ? " (UAT mock)" : ""}`,
-      });
-      if (res.message) toast.message(res.message);
+      toast.success("e-Invoice QR uploaded");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Could not connect for ACK");
-    } finally {
-      setFetching(false);
+      toast.error(err instanceof Error ? err.message : "Could not upload QR");
     }
   };
 
@@ -111,20 +79,18 @@ export function EwayBillCapture({
     <div className="space-y-3 rounded-xl border border-border bg-muted/15 p-3">
       <div>
         <p className="text-sm font-semibold text-foreground flex items-center gap-1.5">
-          <FileCheck2 className="size-4 text-primary" />
-          e-Invoice acknowledgment
+          <Truck className="size-4 text-primary" />
+          e-Way Bill / e-Invoice
         </p>
         <p className="text-[11px] text-muted-foreground mt-0.5">
-          Connect with e-Way / e-Invoice portal login to get <strong>AckNo</strong> and{" "}
-          <strong>AckDt</strong> for this sales invoice.
+          If Yes, enter e-Way Bill No. &amp; date, then IRN / Ack No. / Ack Date, and upload the
+          e-Invoice QR.
           {thresholdHint ? ` ${thresholdHint}` : ""}
         </p>
       </div>
 
       <fieldset className="space-y-2">
-        <legend className="text-xs font-semibold text-foreground">
-          Connect for e-Invoice AckNo / AckDt?
-        </legend>
+        <legend className="text-xs font-semibold text-foreground">e-Way Bill required?</legend>
         <div className="flex gap-2">
           <Button
             type="button"
@@ -135,6 +101,13 @@ export function EwayBillCapture({
                 emptyEwayBillDetails({
                   needed: true,
                   billNumber: value.billNumber,
+                  billDate: value.billDate || new Date().toISOString().slice(0, 10),
+                  fromGstin: value.fromGstin || defaultGstin || "",
+                  ackNo: value.ackNo,
+                  ackDate: value.ackDate,
+                  irn: value.irn,
+                  signedQrPayload: value.signedQrPayload,
+                  qrPayload: value.qrPayload,
                 }),
               )
             }
@@ -154,108 +127,133 @@ export function EwayBillCapture({
 
       {value.needed === true ? (
         <div className="space-y-3 border-t border-border/70 pt-3">
-          <label className="drawer-field">
-            Existing e-Way Bill No. <span className="text-muted-foreground">(optional)</span>
-            <input
-              value={value.billNumber}
-              onChange={(e) => patch({ billNumber: e.target.value })}
-              onBlur={() =>
-                value.billNumber &&
-                patch({ billNumber: normalizeEwayBillNumber(value.billNumber) })
-              }
-              placeholder="If already generated — 12 digits"
-            />
-          </label>
-
-          <div className="rounded-lg border border-border bg-background/70 p-3 space-y-3">
-            <p className="text-xs font-semibold flex items-center gap-1.5">
-              <KeyRound className="size-3.5 text-primary" />
-              Portal company login (not saved)
-            </p>
+          <div className="grid grid-cols-2 gap-2">
             <label className="drawer-field">
-              Company GSTIN <span className="text-destructive">*</span>
+              e-Way Bill No.
               <input
-                value={gstin}
-                onChange={(e) => setGstin(e.target.value.toUpperCase())}
-                placeholder="29AAAAA0000A1Z5"
-                autoComplete="off"
+                value={value.billNumber}
+                onChange={(e) => patch({ billNumber: e.target.value })}
+                onBlur={() =>
+                  value.billNumber &&
+                  patch({ billNumber: normalizeEwayBillNumber(value.billNumber) })
+                }
+                placeholder="12 digits"
               />
             </label>
             <label className="drawer-field">
-              Portal company ID / username <span className="text-destructive">*</span>
+              e-Way Bill date
               <input
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder="e-Invoice / e-Way portal username"
-                autoComplete="username"
+                type="date"
+                value={value.billDate?.slice(0, 10) || ""}
+                onChange={(e) => patch({ billDate: e.target.value })}
               />
             </label>
-            <label className="drawer-field">
-              Portal password <span className="text-destructive">*</span>
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Portal password (session only)"
-                autoComplete="current-password"
-              />
-            </label>
-            <Button
-              type="button"
-              className="w-full gap-2"
-              disabled={fetching}
-              onClick={() => void connectForAck()}
-            >
-              {fetching ? <Loader2 className="size-4 animate-spin" /> : <FileCheck2 className="size-4" />}
-              {fetching ? "Connecting…" : "Connect & get AckNo / AckDt"}
-            </Button>
-            <p className="text-[10px] text-muted-foreground">
-              Password is used only for this connection and is never stored on the invoice.
-            </p>
           </div>
 
-          {(value.ackNo || value.fetchedFromPortal) && (
-            <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs space-y-2">
-              <p className="font-semibold text-emerald-900 dark:text-emerald-200">
-                e-Invoice acknowledgment (for this invoice)
-              </p>
-              <div className="grid grid-cols-2 gap-2">
-                <label className="drawer-field">
-                  AckNo
-                  <input readOnly value={value.ackNo} />
-                </label>
-                <label className="drawer-field">
-                  AckDt
-                  <input readOnly value={value.ackDate} />
-                </label>
-                <label className="drawer-field col-span-2">
-                  IRN
-                  <input readOnly value={value.irn} className="font-mono text-[10px]" />
-                </label>
-                {value.billNumber ? (
-                  <label className="drawer-field col-span-2">
-                    Linked e-Way Bill No.
-                    <input readOnly value={value.billNumber} />
-                  </label>
-                ) : null}
-              </div>
+          <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs space-y-2">
+            <p className="font-semibold text-emerald-900 dark:text-emerald-200 flex items-center gap-1.5">
+              <FileCheck2 className="size-3.5" />
+              e-Invoice (Tax Invoice)
+            </p>
+            <label className="drawer-field">
+              IRN
+              <input
+                value={value.irn}
+                onChange={(e) => patch({ irn: e.target.value.trim(), fetchedFromPortal: false })}
+                className="font-mono text-[10px]"
+                placeholder="Invoice Reference Number"
+              />
+            </label>
+            <div className="grid grid-cols-2 gap-2">
               <label className="drawer-field">
-                Signed QR / QR payload
-                <textarea
-                  readOnly
-                  rows={3}
-                  value={value.signedQrPayload || value.qrPayload}
-                  className="w-full text-[11px] font-mono p-2 rounded-lg border border-border bg-background"
+                Ack No.
+                <input
+                  value={value.ackNo}
+                  onChange={(e) => patch({ ackNo: e.target.value.trim(), fetchedFromPortal: false })}
+                  placeholder="Acknowledgment number"
+                />
+              </label>
+              <label className="drawer-field">
+                Ack Date
+                <input
+                  value={value.ackDate}
+                  onChange={(e) =>
+                    patch({ ackDate: e.target.value.trim(), fetchedFromPortal: false })
+                  }
+                  placeholder="e.g. 3-Nov-26"
                 />
               </label>
             </div>
-          )}
+
+            <div className="space-y-2">
+              <p className="text-[11px] font-medium text-foreground">e-Invoice QR</p>
+              <input
+                ref={qrInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  void onQrFile(e.target.files?.[0] || null);
+                  e.target.value = "";
+                }}
+              />
+              {qrPreview ? (
+                <div className="flex items-start gap-3">
+                  <img
+                    src={qrPreview}
+                    alt="e-Invoice QR"
+                    className="size-28 rounded-md border border-border bg-white object-contain p-1"
+                  />
+                  <div className="space-y-2 min-w-0">
+                    <p className="text-[10px] text-muted-foreground truncate">
+                      {qrName || "QR image uploaded"}
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="gap-1.5"
+                        onClick={() => qrInputRef.current?.click()}
+                      >
+                        <Upload className="size-3.5" />
+                        Replace
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="gap-1.5"
+                        onClick={() => {
+                          setQrName("");
+                          patch({ signedQrPayload: "", qrPayload: "", fetchedFromPortal: false });
+                        }}
+                      >
+                        <X className="size-3.5" />
+                        Remove
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full gap-2"
+                  onClick={() => qrInputRef.current?.click()}
+                >
+                  <Upload className="size-4" />
+                  Upload e-Invoice QR image
+                </Button>
+              )}
+            </div>
+          </div>
         </div>
       ) : null}
 
       {value.needed === false ? (
         <p className="text-[11px] text-muted-foreground">
-          Invoice will be raised without e-Invoice AckNo / AckDt.
+          Invoice will be raised without e-Way Bill / e-Invoice details.
         </p>
       ) : null}
     </div>

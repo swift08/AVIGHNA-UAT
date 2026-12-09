@@ -169,8 +169,18 @@ export function buildSalesInvoiceHtml(opts: {
     customer?.address ||
     "As per buyer";
   const ewayDetails = (invoice as { eway_details?: Record<string, unknown> | null }).eway_details;
-  const ewayVehicleRaw = ewayDetails?.["vehicleNumber"];
-  const ewayVehicle = typeof ewayVehicleRaw === "string" ? ewayVehicleRaw : "";
+  const ewayStr = (key: string) => {
+    const v = ewayDetails?.[key];
+    return typeof v === "string" && v.trim() ? v.trim() : "";
+  };
+  const ewayVehicle = ewayStr("vehicleNumber");
+  const ewayBillNo =
+    (invoice as { eway_bill_no?: string | null }).eway_bill_no || ewayStr("billNumber") || "";
+  const ewayAckNo = ewayStr("ackNo");
+  const ewayAckDate = ewayStr("ackDate");
+  const ewayIrn = ewayStr("irn");
+  const ewayQr = ewayStr("signedQrPayload") || ewayStr("qrPayload");
+  const ewayQrIsImage = ewayQr.startsWith("data:image/");
   const vehicle = delivery?.vehicle_number || order?.assigned_vehicle || ewayVehicle || "";
   const buyerGst = customer?.notes?.match(/GSTIN[:\s]*([0-9A-Z]{15})/i)?.[1] || "";
   const buyerPhone = customer?.phone || "";
@@ -184,6 +194,41 @@ export function buildSalesInvoiceHtml(opts: {
 
   const companyName = esc(company?.name || "Seller");
   const invNo = esc(String(invoice.id));
+  const hasEinvoice = Boolean(ewayIrn || ewayAckNo || ewayAckDate || ewayQr);
+  // Match Sales_GI_S235_26-27.pdf: wrap IRN after the hyphen when present.
+  const irnHtml = ewayIrn
+    ? (() => {
+        const safe = esc(ewayIrn);
+        const dash = safe.indexOf("-");
+        if (dash > 0 && dash < safe.length - 1) {
+          return `${safe.slice(0, dash + 1)}<br/>${safe.slice(dash + 1)}`;
+        }
+        return safe.replace(/(.{40})/g, "$1<br/>");
+      })()
+    : "—";
+  const qrHtml = ewayQrIsImage
+    ? `<img class="einvoice-qr" src="${ewayQr.replace(/"/g, "&quot;")}" alt="e-Invoice QR" />`
+    : ewayQr
+      ? `<img class="einvoice-qr" src="https://api.qrserver.com/v1/create-qr-code/?size=140x140&amp;data=${encodeURIComponent(ewayQr)}" alt="e-Invoice QR" />`
+      : `<div class="tiny muted" style="margin-top:18px;">QR not uploaded</div>`;
+
+  // Top band like the sample PDF — Tax Invoice + IRN/Ack on left, e-Invoice QR on right.
+  const einvoiceBanner = hasEinvoice
+    ? `<table class="einvoice-top">
+      <tr>
+        <td class="einvoice-copy br">
+          <div class="einvoice-heading">Tax Invoice</div>
+          <div class="einvoice-row"><span class="einvoice-label">IRN :</span> <span class="einvoice-value einvoice-irn">${irnHtml}</span></div>
+          <div class="einvoice-row"><span class="einvoice-label">Ack No. :</span> <span class="einvoice-value">${esc(ewayAckNo || "—")}</span></div>
+          <div class="einvoice-row"><span class="einvoice-label">Ack Date :</span> <span class="einvoice-value">${esc(ewayAckDate || "—")}</span></div>
+        </td>
+        <td class="einvoice-qr-cell">
+          <div class="einvoice-heading center">e-Invoice</div>
+          ${qrHtml}
+        </td>
+      </tr>
+    </table>`
+    : `<div class="title center">Tax Invoice</div>`;
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -210,6 +255,15 @@ export function buildSalesInvoiceHtml(opts: {
     .muted { color:#333; }
     .tiny { font-size:10px; }
     .title { font-size:16px; font-weight:800; letter-spacing:0.06em; text-transform:uppercase; padding:8px; border-bottom:1px solid #222; }
+    .einvoice-top { width:100%; border-bottom:1px solid #222; }
+    .einvoice-copy { width:64%; padding:10px 12px; }
+    .einvoice-qr-cell { width:36%; padding:8px 10px; text-align:center; vertical-align:middle; }
+    .einvoice-heading { font-size:15px; font-weight:800; letter-spacing:0.04em; margin-bottom:8px; }
+    .einvoice-row { margin-top:5px; font-size:11px; line-height:1.35; }
+    .einvoice-label { color:#333; }
+    .einvoice-value { font-weight:700; background:#d7f0ff; padding:1px 4px; }
+    .einvoice-irn { font-family: Consolas, "Courier New", monospace; font-size:10px; font-weight:700; word-break:break-all; background:#d7f0ff; display:inline; }
+    .einvoice-qr { width:118px; height:118px; object-fit:contain; border:1px solid #bbb; background:#fff; }
     .co { font-size:14px; font-weight:800; text-transform:uppercase; }
     .label { font-size:10px; color:#333; }
     .val { font-weight:700; }
@@ -235,12 +289,11 @@ export function buildSalesInvoiceHtml(opts: {
   </div>
 
   <div class="page">
-    <div class="title center">Tax Invoice</div>
+    ${einvoiceBanner}
 
     <table>
       <tr>
         <td class="br bb pad" style="width:52%;">
-          <div class="tiny muted">e-Invoice</div>
           <div class="co">${companyName}</div>
           <div class="muted">${esc(company?.address || "")}</div>
           <div class="muted">${esc(company?.state || "Karnataka")}</div>
@@ -258,52 +311,7 @@ export function buildSalesInvoiceHtml(opts: {
             </tr>
             <tr>
               <td class="k">e-Way Bill No.</td>
-              <td class="v">${esc(
-                (() => {
-                  const details = (invoice as { eway_details?: Record<string, unknown> | null })
-                    .eway_details;
-                  const fromDetailsRaw = details?.["billNumber"];
-                  const fromDetails = typeof fromDetailsRaw === "string" ? fromDetailsRaw : "";
-                  return (
-                    (invoice as { eway_bill_no?: string | null }).eway_bill_no ||
-                    fromDetails ||
-                    "—"
-                  );
-                })(),
-              )}</td>
-            </tr>
-            <tr>
-              <td class="k">Ack No.</td>
-              <td class="v">${esc(
-                (() => {
-                  const details = (invoice as { eway_details?: Record<string, unknown> | null })
-                    .eway_details;
-                  const ack = details?.["ackNo"];
-                  return typeof ack === "string" && ack.trim() ? ack : "—";
-                })(),
-              )}</td>
-            </tr>
-            <tr>
-              <td class="k">Ack Date</td>
-              <td class="v">${esc(
-                (() => {
-                  const details = (invoice as { eway_details?: Record<string, unknown> | null })
-                    .eway_details;
-                  const ackDate = details?.["ackDate"];
-                  return typeof ackDate === "string" && ackDate.trim() ? ackDate : "—";
-                })(),
-              )}</td>
-            </tr>
-            <tr>
-              <td class="k">IRN</td>
-              <td class="v" style="font-size:9px;word-break:break-all;">${esc(
-                (() => {
-                  const details = (invoice as { eway_details?: Record<string, unknown> | null })
-                    .eway_details;
-                  const irn = details?.["irn"];
-                  return typeof irn === "string" && irn.trim() ? irn : "—";
-                })(),
-              )}</td>
+              <td class="v">${esc(ewayBillNo || "—")}</td>
             </tr>
             <tr>
               <td class="k">Dated</td>

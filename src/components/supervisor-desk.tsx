@@ -732,27 +732,41 @@ export function SupervisorDesk({
       </div>
 
       <div className="sd-ref-bottom">
-        {deskRole === "sales" ? (
+        {deskRole === "supervisor" || deskRole === "super_admin" || deskRole === "sales" ? (
           <div className="sd-ref-actions">
-            <Link to="/orders" search={{ openCreate: true }} className="btn-command-order">
-              Create Order
+            <Link
+              to="/customers"
+              search={{ openOrder: "verbal" }}
+              className="btn-command-order"
+            >
+              <ShoppingBag className="size-4 shrink-0" />
+              Verbal order
             </Link>
-            <Link to="/inventory" className="sd-ref-action-link">
-              <Package className="size-4" />
-              Inventory
-              <ArrowRight className="size-3.5 ml-auto opacity-60" />
-            </Link>
-            <Link to="/documents" className="sd-ref-action-link">
+            <Link
+              to="/customers"
+              search={{ openOrder: "customer_po" }}
+              className="sd-ref-action-link"
+            >
               <FileText className="size-4" />
-              Documents
+              Upload Customer PO
               <ArrowRight className="size-3.5 ml-auto opacity-60" />
             </Link>
+            {deskRole === "sales" ? (
+              <>
+                <Link to="/inventory" className="sd-ref-action-link">
+                  <Package className="size-4" />
+                  Inventory
+                  <ArrowRight className="size-3.5 ml-auto opacity-60" />
+                </Link>
+                <Link to="/documents" className="sd-ref-action-link">
+                  <FileText className="size-4" />
+                  Documents
+                  <ArrowRight className="size-3.5 ml-auto opacity-60" />
+                </Link>
+              </>
+            ) : null}
           </div>
-        ) : (
-          <Link to="/orders" search={{ openCreate: true }} className="btn-command-order">
-            Create Order
-          </Link>
-        )}
+        ) : null}
 
         {showInventory ? (
           <section className="sd-ref-panel">

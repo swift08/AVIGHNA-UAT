@@ -19,6 +19,9 @@ export type TallyGstMode = "igst" | "local";
 
 export interface TallyExportOptions {
   companyName: string;
+  /** Seller GSTIN (CMPGSTIN) — from company master / Asian Apex sample. */
+  companyGstin?: string | undefined;
+  companyState?: string | undefined;
   dateFrom?: string | undefined;
   dateTo?: string | undefined;
   selected: Record<TallyExportKind, boolean>;
@@ -38,6 +41,16 @@ export interface TallyExportOptions {
   customerPayments: DBPayment[];
   supplierPayments: DBSupplierPayment[];
 }
+
+/** e-Invoice IRP fields as exported by TallyPrime (AAC_S387_26-27.xml). */
+export type TallyEinvoiceFields = {
+  irn?: string | undefined;
+  ackNo?: string | undefined;
+  ackDate?: string | undefined;
+  /** Signed QR JWT from IRP — not a data:image upload. */
+  signedQr?: string | undefined;
+  irpSource?: string | undefined;
+};
 
 /** Default ledgers matching Ganesh Inc / Asian Apex Item Invoice layout. */
 export const TALLY_DEFAULT_SALES_LEDGER = "IGST Sales @ 18%";
@@ -204,6 +217,42 @@ export function buildTallyMastersImportXml(args: {
   stockItems: TallyStockItemMaster[];
   units: TallyUnitMaster[];
 }): string {
+  const stockGroup =
+    args.stockItems.length > 0
+      ? [
+          indent(4, `<TALLYMESSAGE xmlns:UDF="TallyUDF">`),
+          indent(5, `<STOCKGROUP NAME="Primary" Action="Alter">`),
+          indent(6, `<NAME.LIST TYPE="String">`),
+          tag(7, "NAME", "Primary"),
+          indent(6, `</NAME.LIST>`),
+          tag(6, "ISADDABLE", "Yes"),
+          indent(5, `</STOCKGROUP>`),
+          indent(4, `</TALLYMESSAGE>`),
+        ].join("\n")
+      : "";
+
+  const godown =
+    args.stockItems.length > 0
+      ? [
+          // Root godown first (Tally reserved tree), then Main Location under it.
+          indent(4, `<TALLYMESSAGE xmlns:UDF="TallyUDF">`),
+          indent(5, `<GODOWN NAME="Primary" Action="Alter">`),
+          indent(6, `<NAME.LIST TYPE="String">`),
+          tag(7, "NAME", "Primary"),
+          indent(6, `</NAME.LIST>`),
+          indent(5, `</GODOWN>`),
+          indent(4, `</TALLYMESSAGE>`),
+          indent(4, `<TALLYMESSAGE xmlns:UDF="TallyUDF">`),
+          indent(5, `<GODOWN NAME="Main Location" Action="Alter">`),
+          indent(6, `<NAME.LIST TYPE="String">`),
+          tag(7, "NAME", "Main Location"),
+          indent(6, `</NAME.LIST>`),
+          tag(6, "PARENT", "Primary"),
+          indent(5, `</GODOWN>`),
+          indent(4, `</TALLYMESSAGE>`),
+        ].join("\n")
+      : "";
+
   const messages = [
     ...args.units.map((unit) =>
       [
@@ -211,12 +260,15 @@ export function buildTallyMastersImportXml(args: {
         indent(5, `<UNIT NAME="${xml(unit.name)}" Action="Alter">`),
         tag(6, "NAME", unit.name),
         tag(6, "ISSIMPLEUNIT", "Yes"),
-        tag(6, "ORIGINALNAME", unit.formalName),
+        // Avoid DUPLICATE ORIGINAL NAME when formal name collides with an existing unit.
+        tag(6, "ORIGINALNAME", unit.name),
         tag(6, "DECIMALPLACES", unit.decimalPlaces),
         indent(5, `</UNIT>`),
         indent(4, `</TALLYMESSAGE>`),
       ].join("\n"),
     ),
+    stockGroup,
+    godown,
     ...args.ledgers.map((ledger) =>
       [
         indent(4, `<TALLYMESSAGE xmlns:UDF="TallyUDF">`),
@@ -242,7 +294,9 @@ export function buildTallyMastersImportXml(args: {
         indent(4, `</TALLYMESSAGE>`),
       ].join("\n"),
     ),
-  ].join("\n");
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   return [
     `<?xml version="1.0"?>`,
@@ -620,6 +674,26 @@ function orderInventoryEntry(
     .join("\n");
 }
 
+function tallyAckDateTime(ackDate?: string | null): { ackDate: string; ackStamp: string } | null {
+  if (!ackDate) return null;
+  const day = tallyDate(ackDate);
+  if (!/^\d{8}$/.test(day)) return null;
+  // Sample: IRNACKUPDATEDATETIME=20261209114800000
+  const timeMatch = String(ackDate).match(/(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  const hh = timeMatch ? timeMatch[1]!.padStart(2, "0") : "00";
+  const mm = timeMatch ? timeMatch[2]!.padStart(2, "0") : "00";
+  const ss = timeMatch?.[3] ? timeMatch[3].padStart(2, "0") : "00";
+  return { ackDate: day, ackStamp: `${day}${hh}${mm}${ss}000` };
+}
+
+/** Prefer IRP JWT for IRNQRCODE; skip uploaded data:image payloads. */
+function tallyIrnQrPayload(raw?: string | null): string {
+  const s = String(raw || "").trim();
+  if (!s || s.startsWith("data:image/")) return "";
+  if (s.startsWith("eyJ") || s.length > 80) return s;
+  return "";
+}
+
 function voucherShell(args: {
   type: string;
   id: string;
@@ -629,11 +703,26 @@ function voucherShell(args: {
   narration?: string | undefined;
   view: "Accounting Voucher View" | "Invoice Voucher View";
   contents: string;
+  companyGstin?: string | undefined;
+  companyState?: string | undefined;
+  partyGstin?: string | undefined;
+  placeOfSupply?: string | undefined;
+  einvoice?: TallyEinvoiceFields | undefined;
+  /** When true, emit empty EWAYBILLDETAILS.LIST if contents did not already include one. */
+  ensureEwayList?: boolean | undefined;
 }): string {
   const number = args.id || args.reference || "Exported";
   const date = tallyDate(args.date);
   const rid = remoteId(args.type, number);
   const isInvoice = args.view === "Invoice Voucher View";
+  const state = args.companyState || "Karnataka";
+  const einv = args.einvoice || {};
+  const irn = String(einv.irn || "").trim();
+  const ackNo = String(einv.ackNo || "").trim();
+  const qr = tallyIrnQrPayload(einv.signedQr);
+  const ackMeta = tallyAckDateTime(einv.ackDate);
+  const hasEinvoice = Boolean(irn || ackNo || qr);
+  const contentsHasEway = /<EWAYBILLDETAILS\.LIST>/i.test(args.contents);
 
   return [
     indent(4, `<TALLYMESSAGE xmlns:UDF="TallyUDF">`),
@@ -645,25 +734,49 @@ function voucherShell(args: {
     tag(7, "OLDAUDITENTRYIDS", "-1"),
     indent(6, `</OLDAUDITENTRYIDS.LIST>`),
     tag(6, "DATE", date),
+    args.reference ? tag(6, "REFERENCEDATE", date) : "",
+    ackMeta ? tag(6, "IRNACKDATE", ackMeta.ackDate) : "",
     tag(6, "VCHSTATUSDATE", date),
     tag(6, "GUID", rid),
+    tag(6, "GSTREGISTRATIONTYPE", "Regular"),
+    tag(6, "VATDEALERTYPE", "Regular"),
+    tag(6, "STATENAME", state),
     args.narration ? tag(6, "NARRATION", args.narration) : "",
     tag(6, "ENTEREDBY", "Avighna One"),
+    tag(6, "COUNTRYOFRESIDENCE", "India"),
+    args.partyGstin ? tag(6, "PARTYGSTIN", args.partyGstin) : "",
+    args.placeOfSupply || state ? tag(6, "PLACEOFSUPPLY", args.placeOfSupply || state) : "",
     tag(6, "VOUCHERTYPENAME", args.type),
     args.party ? tag(6, "PARTYNAME", args.party) : "",
+    args.companyGstin
+      ? indent(
+          6,
+          `<GSTREGISTRATION TAXTYPE="GST" TAXREGISTRATION="${xml(args.companyGstin)}">${xml(state)} Registration</GSTREGISTRATION>`,
+        )
+      : "",
+    args.companyGstin ? tag(6, "CMPGSTIN", args.companyGstin) : "",
     args.party ? tag(6, "PARTYLEDGERNAME", args.party) : "",
     tag(6, "VOUCHERNUMBER", number),
+    args.party ? tag(6, "BASICBUYERNAME", args.party) : "",
+    tag(6, "CMPGSTREGISTRATIONTYPE", "Regular"),
     args.reference ? tag(6, "REFERENCE", args.reference) : "",
     args.party ? tag(6, "PARTYMAILINGNAME", args.party) : "",
-    tag(6, "NUMBERINGSTYLE", "Auto Retain"),
+    irn ? tag(6, "IRN", irn) : "",
+    tag(6, "CMPGSTSTATE", state),
+    qr ? tag(6, "IRNQRCODE", qr) : "",
+    ackNo ? tag(6, "IRNACKNO", ackNo) : "",
+    hasEinvoice ? tag(6, "IRNIRPSOURCE", einv.irpSource || "NIC1") : "",
+    args.party ? tag(6, "BASICBASEPARTYNAME", args.party) : "",
+    tag(6, "NUMBERINGSTYLE", isInvoice ? "Automatic (Manual Override)" : "Auto Retain"),
     tag(6, "CSTFORMISSUETYPE", NA),
     tag(6, "CSTFORMRECVTYPE", NA),
     tag(6, "FBTPAYMENTTYPE", "Default"),
     tag(6, "PERSISTEDVIEW", args.view),
     tag(6, "VCHSTATUSTAXADJUSTMENT", "Default"),
     tag(6, "VCHSTATUSVOUCHERTYPE", args.type),
+    args.companyGstin ? tag(6, "VCHSTATUSTAXUNIT", `${state} Registration`) : "",
     tag(6, "VCHGSTCLASS", NA),
-    tag(6, "VCHENTRYMODE", isInvoice ? "Item Invoice" : "Single Entry"),
+    tag(6, "VCHENTRYMODE", isInvoice ? "Item Invoice" : "As Voucher"),
     yn(6, "DIFFACTUALQTY", false),
     yn(6, "ISMSTFROMSYNC", false),
     yn(6, "ISDELETED", false),
@@ -691,8 +804,16 @@ function voucherShell(args: {
     yn(6, "ISEXCISEMANUFACTURERON", false),
     yn(6, "ISBLANKCHEQUE", false),
     yn(6, "ISVOID", false),
+    yn(6, "IRNJSONEXPORTED", false),
+    yn(6, "IRNCANCELLED", false),
+    yn(6, "RESETIRNQRCODE", false),
+    ackMeta ? tag(6, "IRNACKUPDATEDATETIME", ackMeta.ackStamp) : "",
+    yn(6, "ISINVOICE", isInvoice),
     tag(6, "OBJVIEW", args.view),
     args.contents,
+    !contentsHasEway && (args.ensureEwayList || hasEinvoice)
+      ? emptyList(6, "EWAYBILLDETAILS.LIST")
+      : "",
     emptyList(6, "CONTRITRANS.LIST"),
     emptyList(6, "EWAYBILLERRORLIST.LIST"),
     emptyList(6, "IRNERRORLIST.LIST"),
@@ -874,6 +995,10 @@ export function buildTallyImportXml(options: TallyExportOptions): {
           "",
       });
       const ewayXml = buildTallyEwayBillDetailsXml(ewayDetails);
+      const partyGstin =
+        typeof ewayFromInvoice?.toGstin === "string" ? ewayFromInvoice.toGstin : undefined;
+      const signedQr =
+        ewayDetails.signedQrPayload || ewayDetails.qrPayload || undefined;
 
       vouchers.push(
         voucherShell({
@@ -884,6 +1009,18 @@ export function buildTallyImportXml(options: TallyExportOptions): {
           party: invoice.customer_name,
           narration: `Receivable invoice ${number} · order ${invoice.order_id}`,
           view: "Invoice Voucher View",
+          companyGstin: options.companyGstin,
+          companyState: options.companyState,
+          partyGstin,
+          placeOfSupply: options.companyState || "Karnataka",
+          ensureEwayList: true,
+          einvoice: {
+            irn: ewayDetails.irn || undefined,
+            ackNo: ewayDetails.ackNo || undefined,
+            ackDate: ewayDetails.ackDate || invoice.created_at,
+            signedQr,
+            irpSource: "NIC1",
+          },
           contents: [
             inventory,
             invoiceLedgerEntry({
@@ -999,6 +1136,9 @@ export function buildTallyImportXml(options: TallyExportOptions): {
           party: po.supplier_name,
           narration: `Supplier invoice payable for PO ${po.id}`,
           view: "Invoice Voucher View",
+          companyGstin: options.companyGstin,
+          companyState: options.companyState,
+          ensureEwayList: true,
           contents: [
             inventoryEntry({
               line: {

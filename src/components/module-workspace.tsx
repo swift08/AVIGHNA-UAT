@@ -1091,6 +1091,19 @@ export function ModuleWorkspace({
   }, [reloadData, module]);
 
   useEffect(() => {
+    if (module !== "inventory") return;
+    const refresh = () => {
+      if (document.visibilityState === "visible") reloadData();
+    };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [module, reloadData]);
+
+  useEffect(() => {
     if (module !== "credit") return;
     void fetchDealCostEntries(company).then(setDbDealCosts).catch(() => setDbDealCosts([]));
   }, [module, company]);
@@ -3936,6 +3949,25 @@ export function ModuleWorkspace({
     }
   }, [module, customerId, tab]);
 
+  // Deep-link from Supervisor Desk: open verbal / customer-PO create sheet.
+  useEffect(() => {
+    if (module !== "customers" || customerId) return;
+    if (!hasPermission("orders.create")) return;
+    const openOrder = routerSearch?.["openOrder"];
+    if (openOrder !== "verbal" && openOrder !== "customer_po") return;
+    setTab("Orders & Customer POs");
+    setPoSource(openOrder);
+    setPoFieldsReady(openOrder === "verbal");
+    setPoPdfFile(null);
+    setPoExtractDraft(null);
+    setPoNumber("");
+    setPoDate("");
+    setPoCompanyId(company !== "all" ? company : "");
+    setPoCustomerId("");
+    setPoSheetOpen(true);
+    void navigate({ to: "/customers", search: {}, replace: true });
+  }, [module, customerId, routerSearch, hasPermission, company, navigate]);
+
   // Suppliers land on purchase orders first and keep profiles available as the second tab.
   useEffect(() => {
     if (module !== "suppliers" || supplierId) return;
@@ -4032,9 +4064,30 @@ export function ModuleWorkspace({
     }
     const ewayNo = normalizeEwayBillNumber(raiseEwayDetails.billNumber);
     if (raiseEwayDetails.needed === true) {
-      if (!raiseEwayDetails.ackNo?.trim() || !raiseEwayDetails.ackDate?.trim()) {
-        toast.error("Connect for e-Invoice acknowledgment", {
-          description: "Enter portal company ID/password and click Connect & get AckNo / AckDt.",
+      if (!ewayNo) {
+        toast.error("Enter e-Way Bill No.", {
+          description: "Add the 12-digit e-Way Bill number.",
+        });
+        return;
+      }
+      if (!raiseEwayDetails.billDate?.trim()) {
+        toast.error("Enter e-Way Bill date");
+        return;
+      }
+      if (
+        !raiseEwayDetails.irn?.trim() ||
+        !raiseEwayDetails.ackNo?.trim() ||
+        !raiseEwayDetails.ackDate?.trim()
+      ) {
+        toast.error("Enter e-Invoice details", {
+          description: "Fill IRN, Ack No. and Ack Date from the Tax Invoice.",
+        });
+        return;
+      }
+      const qr = raiseEwayDetails.signedQrPayload || raiseEwayDetails.qrPayload;
+      if (!qr?.trim()) {
+        toast.error("Upload e-Invoice QR", {
+          description: "Upload the e-Invoice QR image shown on the Tax Invoice.",
         });
         return;
       }
@@ -4590,6 +4643,47 @@ export function ModuleWorkspace({
         <SuppliersWorkspace supplierId={supplierId} />
       ) : module === "customers" && !customerId && tab === "Orders & Customer POs" ? (
         <div className="space-y-4">
+          {hasPermission("orders.create") ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                className="h-9 gap-1.5 text-xs font-semibold"
+                onClick={() => {
+                  setPoSource("verbal");
+                  setPoFieldsReady(true);
+                  setPoPdfFile(null);
+                  setPoExtractDraft(null);
+                  setPoNumber("");
+                  setPoDate("");
+                  setPoCompanyId(company !== "all" ? company : "");
+                  setPoCustomerId("");
+                  setPoSheetOpen(true);
+                }}
+              >
+                <Plus className="size-3.5" />
+                Verbal order
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-9 gap-1.5 text-xs font-semibold"
+                onClick={() => {
+                  setPoSource("customer_po");
+                  setPoFieldsReady(false);
+                  setPoPdfFile(null);
+                  setPoExtractDraft(null);
+                  setPoNumber("");
+                  setPoDate("");
+                  setPoCompanyId(company !== "all" ? company : "");
+                  setPoCustomerId("");
+                  setPoSheetOpen(true);
+                }}
+              >
+                <Upload className="size-3.5" />
+                Upload Customer PO (PDF)
+              </Button>
+            </div>
+          ) : null}
           {dbOrders.some((o) => o.proforma_required) && (
             <section className="panel">
               <div className="panel-head">
@@ -5197,7 +5291,12 @@ export function ModuleWorkspace({
                             >
                               <td className="inv-dash-col-product">
                                 <div className="inv-dash-product">
-                                  {m.needsReorder ? (
+                                  {m.outOfStock ? (
+                                    <span className="inv-dash-status is-low">
+                                      <span className="inv-dash-status-dot" aria-hidden />
+                                      Out of stock
+                                    </span>
+                                  ) : m.needsReorder ? (
                                     <span className="inv-dash-status is-low">
                                       <span className="inv-dash-status-dot" aria-hidden />
                                       Low stock

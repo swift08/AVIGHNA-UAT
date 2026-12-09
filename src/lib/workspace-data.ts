@@ -12,9 +12,10 @@ export const companies = [
     name: "Asian Apex & Co.",
     short: "Asian Apex",
     logo: "/logos/logos/asian-apex.jpg",
-    gstin: "29AAAAA0001A1Z1",
+    // Matches Asian Apex Tally exports (Purchase_9025 / AAC_S387).
+    gstin: "29ACNPY2585M1ZF",
     invPrefix: "AA/S",
-    pan: "AAAAA0001A",
+    pan: "ACNPY2585M",
     phone: "+91-9845000001",
     email: "billing@asianapex.com",
     address: "Plot 12, Peenya Industrial Area, Bengaluru-560058",
@@ -393,6 +394,18 @@ export const tallyExportDemoTransactions: Array<{
         due_date: "2026-12-16",
         status: "Partially Paid",
         created_at: "2026-12-31T09:30:00.000Z",
+        eway_bill_no: "192639263708",
+        eway_details: {
+          needed: true,
+          billNumber: "192639263708",
+          billDate: "2026-12-09",
+          irn: "e88370c90e807edf1c110a9c5804d75aa234bdd809592fb1977a5b119cef7506",
+          ackNo: "112634005349914",
+          ackDate: "2026-12-09 11:48:00",
+          signedQrPayload:
+            "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJOSUMifQ.signature",
+          toGstin: "29AAHCS3832N1ZS",
+        },
       },
       {
         id: "INV-AAC-GST-02",

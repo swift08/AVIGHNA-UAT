@@ -2,6 +2,13 @@ import { createFileRoute } from "@tanstack/react-router";
 import { ModuleWorkspace } from "@/components/module-workspace";
 
 export const Route = createFileRoute("/customers/")({
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { openOrder?: "verbal" | "customer_po" | undefined } => {
+    const raw = search["openOrder"];
+    if (raw === "verbal" || raw === "customer_po") return { openOrder: raw };
+    return {};
+  },
   head: () => ({
     meta: [
       { title: "Customers — Avighna One" },

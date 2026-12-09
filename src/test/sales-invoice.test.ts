@@ -30,6 +30,15 @@ describe("sales invoice format", () => {
         due_date: "2026-12-03",
         status: "Generated",
         created_at: "2026-11-03T00:00:00.000Z",
+        eway_details: {
+          needed: true,
+          billNumber: "571626563819",
+          irn: "d6a0a900038a7a14d70f237900761e740cc2a1f16979-733f1c82d88d30dda41b",
+          ackNo: "112633369439521",
+          ackDate: "3-Nov-26",
+          signedQrPayload:
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+        },
       },
       order: {
         id: "ORD-235",
@@ -55,6 +64,12 @@ describe("sales invoice format", () => {
       },
     });
     expect(html).toContain("Tax Invoice");
+    expect(html).toContain("einvoice-top");
+    expect(html).toContain("d6a0a900038a7a14d70f237900761e740cc2a1f16979-");
+    expect(html).toContain("112633369439521");
+    expect(html).toContain("3-Nov-26");
+    expect(html).toContain("e-Invoice");
+    expect(html).toContain("einvoice-qr");
     expect(html).toContain("Buyer (Bill to)");
     expect(html).toContain("OUTPUT CGST @ 2.5%");
     expect(html).toContain("Output SGST @ 2.5%");

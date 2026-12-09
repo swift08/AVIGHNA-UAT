@@ -5,7 +5,6 @@ import {
   ChevronRight,
   Lock,
   Package,
-  Plus,
   Pencil,
   Truck,
   XCircle,
@@ -718,6 +717,7 @@ export function OrderTable({
   initialCompanyId,
   initialNotes,
   openCreateOnMount,
+  openCreateSignal = 0,
   customerPoFirst = false,
   invoices = [],
 }: {
@@ -728,6 +728,8 @@ export function OrderTable({
   initialCompanyId?: string | undefined;
   initialNotes?: string | undefined;
   openCreateOnMount?: boolean | undefined;
+  /** Increment from parent (e.g. supervisor toolbar) to open Create Order. */
+  openCreateSignal?: number | undefined;
   customerPoFirst?: boolean | undefined;
   invoices?: DBInvoice[] | undefined;
 }) {
@@ -852,6 +854,10 @@ export function OrderTable({
       setCreateOpen(true);
     }
   }, [initialCustomerName, initialCompanyId, initialNotes, openCreateOnMount, isSales, company]);
+
+  useEffect(() => {
+    if (openCreateSignal > 0) setCreateOpen(true);
+  }, [openCreateSignal]);
 
   useEffect(() => {
     if (!createOpen || !isSales) return;
@@ -1154,30 +1160,10 @@ export function OrderTable({
               {rows.length} orders in this view
             </p>
           </div>
-          {hasPermission("orders.create") && !customerPoFirst && (
-            <Button
-              size="sm"
-              className="h-8 gap-1.5 text-xs font-semibold"
-              onClick={() => setCreateOpen(true)}
-            >
-              <Plus className="size-3.5" />
-              Create Order
-            </Button>
-          )}
         </div>
       )}
       {isSales ? (
         <div className="orders-sales-page">
-          {hasPermission("orders.create") && !customerPoFirst ? (
-            <button
-              type="button"
-              className="btn-command-order"
-              onClick={() => setCreateOpen(true)}
-            >
-              <Plus className="size-4 shrink-0" />
-              Create Order
-            </button>
-          ) : null}
           <div className="field-control-lane field-control-chips" role="group" aria-label="Due filter">
             {(
               [

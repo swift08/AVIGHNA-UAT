@@ -246,9 +246,12 @@ export function DocumentsWorkspace({ tallyExportPage = false }: { tallyExportPag
       const invoices = demoData?.invoices || savedRecords?.[2] || [];
       const customerPayments = demoData?.customerPayments || savedRecords?.[3] || [];
       const supplierPayments = demoData?.supplierPayments || savedRecords?.[4] || [];
-      const companyName = tallyCompanyName.trim() || companies.find((item) => item.id === companyId)?.name || companyId;
+      const companyMeta = companies.find((item) => item.id === companyId);
+      const companyName = tallyCompanyName.trim() || companyMeta?.name || companyId;
       const result = buildTallyImportXml({
         companyName,
+        companyGstin: companyMeta?.gstin,
+        companyState: companyMeta?.state || "Karnataka",
         dateFrom: exportFromDate || undefined,
         dateTo: exportToDate || undefined,
         selected: exportSelection,
