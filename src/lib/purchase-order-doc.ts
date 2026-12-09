@@ -18,6 +18,10 @@ export type PoDocumentMeta = {
   batchNumber?: string;
   invoiceAmount?: number;
   hsnSac?: string;
+  /** Supplier GSTIN for Tally PARTYGSTIN (Purchase_9025). */
+  supplierGstin?: string;
+  /** Supplier address lines for Tally ADDRESS.LIST. */
+  supplierAddress?: string | string[];
 };
 
 /** Suggest PO reference like GI/PO/55/26-27 */
@@ -51,6 +55,8 @@ export function parsePoNotes(notes?: string | null): PoDocumentMeta & { text: st
         invoiceAmount:
           parsed.invoiceAmount !== undefined ? Number(parsed.invoiceAmount) : undefined,
         hsnSac: parsed.hsnSac,
+        supplierGstin: parsed.supplierGstin,
+        supplierAddress: parsed.supplierAddress,
       };
     }
   } catch {
@@ -89,6 +95,8 @@ export function encodePoNotes(meta: PoDocumentMeta & { text?: string }) {
         ? meta.invoiceAmount
         : undefined,
     hsnSac: meta.hsnSac || undefined,
+    supplierGstin: meta.supplierGstin || undefined,
+    supplierAddress: meta.supplierAddress || undefined,
   });
 }
 

@@ -22,6 +22,8 @@ export interface TallyExportOptions {
   /** Seller GSTIN (CMPGSTIN) — from company master / Asian Apex sample. */
   companyGstin?: string | undefined;
   companyState?: string | undefined;
+  /** Buyer address lines for BASICBUYERADDRESS.LIST (Purchase_9025 / AAC_S387). */
+  companyAddress?: string[] | undefined;
   dateFrom?: string | undefined;
   dateTo?: string | undefined;
   selected: Record<TallyExportKind, boolean>;
@@ -361,19 +363,36 @@ function tallyDate(value?: string | null): string {
 
 function tallyOrderDate(value: string): string {
   const compact = tallyDate(value);
-  const date = new Date(
-    `${compact.slice(0, 4)}-${compact.slice(4, 6)}-${compact.slice(6, 8)}T00:00:00`,
-  );
-  return Number.isNaN(date.getTime())
-    ? compact
-    : new Intl.DateTimeFormat("en-GB", {
-        day: "2-digit",
-        month: "short",
-        year: "numeric",
-        timeZone: "UTC",
-      })
-        .format(date)
-        .replace(/ /g, "-");
+  if (!/^\d{8}$/.test(compact)) return compact;
+  // Format from YYYYmmdd parts only — avoid local/UTC Date shift (was off-by-one in IST).
+  const months = [
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+  ] as const;
+  const y = compact.slice(0, 4);
+  const m = Number(compact.slice(4, 6));
+  const d = compact.slice(6, 8);
+  const mon = months[m - 1];
+  if (!mon) return compact;
+  return `${d}-${mon}-${y}`;
+}
+
+/** Tally rejects order lines when ORDERDUEDATE is before the voucher DATE. */
+function clampOrderDueDate(voucherDate: string, due?: string | null): string {
+  const voucher = tallyDate(voucherDate);
+  const dueCompact = tallyDate(due || voucherDate);
+  // Prefer same-day-or-later due; if due is earlier, use voucher date.
+  return dueCompact >= voucher ? (due && dueCompact >= voucher ? due : voucherDate) : voucherDate;
 }
 
 function qtyText(qty: number, unit: string): string {
@@ -532,6 +551,7 @@ function invoiceLedgerEntry(args: {
   billType?: "New Ref" | "Agst Ref";
 }): string {
   const level = 6;
+  const amt = amount(args.value);
   return [
     indent(level, `<LEDGERENTRIES.LIST>`),
     indent(level + 1, `<OLDAUDITENTRYIDS.LIST TYPE="Number">`),
@@ -539,7 +559,9 @@ function invoiceLedgerEntry(args: {
     indent(level + 1, `</OLDAUDITENTRYIDS.LIST>`),
     tag(level + 1, "LEDGERNAME", args.name),
     commonLedgerFlags(level + 1, args.deemedPositive, Boolean(args.party)),
-    tag(level + 1, "AMOUNT", amount(args.value)),
+    tag(level + 1, "AMOUNT", amt),
+    // Present on Purchase_9025 / AAC_S387 tax & party ledgers.
+    tag(level + 1, "VATEXPAMOUNT", amt),
     emptyList(level + 1, "SERVICETAXDETAILS.LIST"),
     emptyList(level + 1, "BANKALLOCATIONS.LIST"),
     args.billName
@@ -694,6 +716,16 @@ function tallyIrnQrPayload(raw?: string | null): string {
   return "";
 }
 
+function stringList(level: number, listTag: string, itemTag: string, values?: string[]): string {
+  const rows = (values || []).map((v) => v.trim()).filter(Boolean);
+  if (!rows.length) return "";
+  return [
+    indent(level, `<${listTag} TYPE="String">`),
+    ...rows.map((v) => tag(level + 1, itemTag, v)),
+    indent(level, `</${listTag}>`),
+  ].join("\n");
+}
+
 function voucherShell(args: {
   type: string;
   id: string;
@@ -703,9 +735,12 @@ function voucherShell(args: {
   narration?: string | undefined;
   view: "Accounting Voucher View" | "Invoice Voucher View";
   contents: string;
+  companyName?: string | undefined;
   companyGstin?: string | undefined;
   companyState?: string | undefined;
+  companyAddress?: string[] | undefined;
   partyGstin?: string | undefined;
+  partyAddress?: string[] | undefined;
   placeOfSupply?: string | undefined;
   einvoice?: TallyEinvoiceFields | undefined;
   /** When true, emit empty EWAYBILLDETAILS.LIST if contents did not already include one. */
@@ -716,6 +751,7 @@ function voucherShell(args: {
   const rid = remoteId(args.type, number);
   const isInvoice = args.view === "Invoice Voucher View";
   const state = args.companyState || "Karnataka";
+  const buyerName = (args.companyName || "").trim();
   const einv = args.einvoice || {};
   const irn = String(einv.irn || "").trim();
   const ackNo = String(einv.ackNo || "").trim();
@@ -730,6 +766,11 @@ function voucherShell(args: {
       5,
       `<VOUCHER REMOTEID="${xml(rid)}" VCHTYPE="${xml(args.type)}" ACTION="Create" OBJVIEW="${xml(args.view)}">`,
     ),
+    // Purchase_9025 / AAC_S387: party ADDRESS then buyer BASICBUYERADDRESS before audit ids.
+    isInvoice ? stringList(6, "ADDRESS.LIST", "ADDRESS", args.partyAddress) : "",
+    isInvoice
+      ? stringList(6, "BASICBUYERADDRESS.LIST", "BASICBUYERADDRESS", args.companyAddress)
+      : "",
     indent(6, `<OLDAUDITENTRYIDS.LIST TYPE="Number">`),
     tag(7, "OLDAUDITENTRYIDS", "-1"),
     indent(6, `</OLDAUDITENTRYIDS.LIST>`),
@@ -757,10 +798,15 @@ function voucherShell(args: {
     args.companyGstin ? tag(6, "CMPGSTIN", args.companyGstin) : "",
     args.party ? tag(6, "PARTYLEDGERNAME", args.party) : "",
     tag(6, "VOUCHERNUMBER", number),
-    args.party ? tag(6, "BASICBUYERNAME", args.party) : "",
+    // Sample XMLs set BASICBUYERNAME to the importing company, not the party.
+    buyerName || args.party ? tag(6, "BASICBUYERNAME", buyerName || args.party || "") : "",
     tag(6, "CMPGSTREGISTRATIONTYPE", "Regular"),
     args.reference ? tag(6, "REFERENCE", args.reference) : "",
     args.party ? tag(6, "PARTYMAILINGNAME", args.party) : "",
+    args.companyGstin && isInvoice ? tag(6, "CONSIGNEEGSTIN", args.companyGstin) : "",
+    buyerName && isInvoice ? tag(6, "CONSIGNEEMAILINGNAME", buyerName) : "",
+    isInvoice ? tag(6, "CONSIGNEESTATENAME", state) : "",
+    isInvoice ? tag(6, "CONSIGNEECOUNTRYNAME", "India") : "",
     irn ? tag(6, "IRN", irn) : "",
     tag(6, "CMPGSTSTATE", state),
     qr ? tag(6, "IRNQRCODE", qr) : "",
@@ -795,6 +841,7 @@ function voucherShell(args: {
     yn(6, "USEFORGODOWNTRANSFER", false),
     yn(6, "USEFORCOMPOUND", false),
     yn(6, "USEFORSERVICETAX", false),
+    yn(6, "ISREVERSECHARGEAPPLICABLE", false),
     yn(6, "ISDELETEDRETAINED", false),
     yn(6, "ISONHOLD", false),
     yn(6, "ISBOENOTAPPLICABLE", false),
@@ -908,7 +955,7 @@ export function buildTallyImportXml(options: TallyExportOptions): {
               total_price: Number(po.total_amount) || 0,
             },
             "in",
-            po.eta || po.created_at,
+            clampOrderDueDate(po.created_at, po.eta || po.created_at),
           ),
         }),
       );
@@ -925,7 +972,10 @@ export function buildTallyImportXml(options: TallyExportOptions): {
         skippedOrderCount++;
         continue;
       }
-      const due = order.expected_delivery || order.created_at;
+      const due = clampOrderDueDate(
+        order.created_at,
+        order.expected_delivery || order.created_at,
+      );
       vouchers.push(
         voucherShell({
           type: "Sales Order",
@@ -1009,8 +1059,10 @@ export function buildTallyImportXml(options: TallyExportOptions): {
           party: invoice.customer_name,
           narration: `Receivable invoice ${number} · order ${invoice.order_id}`,
           view: "Invoice Voucher View",
+          companyName: options.companyName,
           companyGstin: options.companyGstin,
           companyState: options.companyState,
+          companyAddress: options.companyAddress,
           partyGstin,
           placeOfSupply: options.companyState || "Karnataka",
           ensureEwayList: true,
@@ -1126,6 +1178,16 @@ export function buildTallyImportXml(options: TallyExportOptions): {
       const split = gstSplit(taxable, gstRate, gstMode);
       const taxLines = taxLedgerNames(split).input;
       const batchNo = notes.batchNumber?.trim() || `BATCH-${invoiceNumber}`;
+      const supplierGstin =
+        typeof (notes as { supplierGstin?: string }).supplierGstin === "string"
+          ? String((notes as { supplierGstin?: string }).supplierGstin).trim()
+          : "";
+      const supplierAddressRaw = (notes as { supplierAddress?: string | string[] }).supplierAddress;
+      const supplierAddress = Array.isArray(supplierAddressRaw)
+        ? supplierAddressRaw.map(String)
+        : typeof supplierAddressRaw === "string"
+          ? supplierAddressRaw.split(/\n+/).map((line) => line.trim()).filter(Boolean)
+          : undefined;
 
       vouchers.push(
         voucherShell({
@@ -1134,10 +1196,15 @@ export function buildTallyImportXml(options: TallyExportOptions): {
           date: invoiceDate,
           reference: invoiceNumber,
           party: po.supplier_name,
-          narration: `Supplier invoice payable for PO ${po.id}`,
+          // Match Ganesh Inc Purchase screen — leave blank unless notes.text is set.
+          narration: notes.text || undefined,
           view: "Invoice Voucher View",
+          companyName: options.companyName,
           companyGstin: options.companyGstin,
           companyState: options.companyState,
+          companyAddress: options.companyAddress,
+          partyGstin: supplierGstin || undefined,
+          partyAddress: supplierAddress,
           ensureEwayList: true,
           contents: [
             inventoryEntry({

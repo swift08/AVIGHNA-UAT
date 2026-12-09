@@ -23,7 +23,7 @@ import {
 } from "@/components/ui/sheet";
 import { useWorkspace } from "./workspace-provider";
 import { DocumentExtractReviewSheet } from "./document-extract-review";
-import { companies, tallyExportDemoTransactions, type CompanyId } from "@/lib/workspace-data";
+import { companies, type CompanyId } from "@/lib/workspace-data";
 import {
   fetchOrders,
   fetchPurchaseOrders,
@@ -33,12 +33,7 @@ import {
 } from "@/lib/erp-service";
 import {
   buildTallyImportXml,
-  buildTallyMastersImportXml,
-  tallyGstDutyLedgers,
   type TallyExportKind,
-  type TallyLedgerMaster,
-  type TallyStockItemMaster,
-  type TallyUnitMaster,
 } from "@/lib/tally-xml-export";
 import {
   DOCUMENT_CATEGORIES,
@@ -85,7 +80,6 @@ export function DocumentsWorkspace({ tallyExportPage = false }: { tallyExportPag
   const [tallyCompanyName, setTallyCompanyName] = useState("");
   const [exportFromDate, setExportFromDate] = useState("");
   const [exportToDate, setExportToDate] = useState("");
-  const [exportTallyDemoOnly, setExportTallyDemoOnly] = useState(false);
   const [exportBusy, setExportBusy] = useState(false);
   const [exportSelection, setExportSelection] = useState<Record<TallyExportKind, boolean>>({
     purchaseOrders: true,
@@ -126,7 +120,6 @@ export function DocumentsWorkspace({ tallyExportPage = false }: { tallyExportPag
   useEffect(() => {
     setExportCompany(company === "all" ? "" : company);
     setTallyCompanyName("");
-    setExportTallyDemoOnly(false);
   }, [company]);
 
   useEffect(() => {
@@ -229,29 +222,25 @@ export function DocumentsWorkspace({ tallyExportPage = false }: { tallyExportPag
     setExportBusy(true);
     try {
       const companyId = exportCompany as CompanyId;
-      const demoData = exportTallyDemoOnly
-        ? tallyExportDemoTransactions.find((entry) => entry.companyId === companyId)
-        : undefined;
-      const savedRecords = exportTallyDemoOnly
-        ? undefined
-        : await Promise.all([
-            exportSelection.purchaseOrders || exportSelection.payables ? fetchPurchaseOrders(companyId) : Promise.resolve([]),
-            exportSelection.customerOrders ? fetchOrders(companyId) : Promise.resolve([]),
-            exportSelection.receivables ? fetchInvoices(companyId) : Promise.resolve([]),
-            exportSelection.receivables ? fetchPayments(companyId) : Promise.resolve([]),
-            exportSelection.payables ? fetchAllSupplierPayments(companyId) : Promise.resolve([]),
-          ]);
-      const purchaseOrders = demoData?.purchaseOrders || savedRecords?.[0] || [];
-      const customerOrders = demoData?.customerOrders || savedRecords?.[1] || [];
-      const invoices = demoData?.invoices || savedRecords?.[2] || [];
-      const customerPayments = demoData?.customerPayments || savedRecords?.[3] || [];
-      const supplierPayments = demoData?.supplierPayments || savedRecords?.[4] || [];
+      const [purchaseOrders, customerOrders, invoices, customerPayments, supplierPayments] =
+        await Promise.all([
+          exportSelection.purchaseOrders || exportSelection.payables
+            ? fetchPurchaseOrders(companyId)
+            : Promise.resolve([]),
+          exportSelection.customerOrders ? fetchOrders(companyId) : Promise.resolve([]),
+          exportSelection.receivables ? fetchInvoices(companyId) : Promise.resolve([]),
+          exportSelection.receivables ? fetchPayments(companyId) : Promise.resolve([]),
+          exportSelection.payables ? fetchAllSupplierPayments(companyId) : Promise.resolve([]),
+        ]);
       const companyMeta = companies.find((item) => item.id === companyId);
       const companyName = tallyCompanyName.trim() || companyMeta?.name || companyId;
       const result = buildTallyImportXml({
         companyName,
         companyGstin: companyMeta?.gstin,
         companyState: companyMeta?.state || "Karnataka",
+        companyAddress: companyMeta?.address
+          ? companyMeta.address.split(",").map((part) => part.trim()).filter(Boolean)
+          : undefined,
         dateFrom: exportFromDate || undefined,
         dateTo: exportToDate || undefined,
         selected: exportSelection,
@@ -273,91 +262,12 @@ export function DocumentsWorkspace({ tallyExportPage = false }: { tallyExportPag
         return;
       }
       const exportDate = new Date().toISOString().slice(0, 10);
-      if (demoData) {
-        const ledgers: TallyLedgerMaster[] = [];
-        const stockItemsByKey = new Map<string, TallyStockItemMaster>();
-        const unitsByName = new Map<string, TallyUnitMaster>();
-        const addUnit = (rawUnit: string) => {
-          const unitName = rawUnit.trim() || "Kg";
-          const key = unitName.toLowerCase();
-          if (!unitsByName.has(key)) {
-            unitsByName.set(key, {
-              name: unitName,
-              formalName: unitName.toLowerCase() === "kg" ? "Kilogram" : unitName,
-              decimalPlaces: 2,
-            });
-          }
-          return unitName;
-        };
-        const addStockItem = (name: string, unit: string) => {
-          const itemName = name.trim();
-          const unitName = addUnit(unit);
-          if (itemName) stockItemsByKey.set(`${itemName.toLowerCase()}|${unitName.toLowerCase()}`, { name: itemName, unit: unitName });
-        };
-
-        if (exportSelection.customerOrders || exportSelection.receivables) {
-          const customers = new Set([
-            ...demoData.customerOrders.map((order) => order.customer_name),
-            ...demoData.invoices.map((invoice) => invoice.customer_name),
-          ]);
-          for (const name of customers) ledgers.push({ name, parent: "Sundry Debtors" });
-        }
-        if (exportSelection.purchaseOrders || exportSelection.payables) {
-          const suppliers = new Set([
-            ...demoData.purchaseOrders.map((order) => order.supplier_name),
-            ...demoData.supplierPayments.map((payment) => payment.supplier_name),
-          ]);
-          for (const name of suppliers) ledgers.push({ name, parent: "Sundry Creditors" });
-        }
-        if (exportSelection.customerOrders || exportSelection.receivables) {
-          ledgers.push({ name: salesLedger.trim() || "IGST Sales @ 18%", parent: "Sales Accounts" });
-        }
-        if (exportSelection.purchaseOrders || exportSelection.payables) {
-          ledgers.push({
-            name: purchaseLedger.trim() || "IGST Purchase @ 18%",
-            parent: "Purchase Accounts",
-          });
-        }
-        if (exportSelection.receivables || exportSelection.payables) {
-          ledgers.push(...tallyGstDutyLedgers({ gstMode: "igst", gstRatePercent: 18 }));
-        }
-        if (exportSelection.customerOrders || exportSelection.purchaseOrders) {
-          if (exportSelection.customerOrders) {
-            for (const order of demoData.customerOrders) {
-              for (const line of order.line_items || []) addStockItem(line.product_name, line.unit || "Kg");
-            }
-          }
-          if (exportSelection.purchaseOrders) {
-            for (const order of demoData.purchaseOrders) addStockItem(order.product_name, order.unit || "Kg");
-          }
-        }
-        if (exportSelection.receivables || exportSelection.payables) {
-          const hasNonCashPayments =
-            (exportSelection.receivables && demoData.customerPayments.some((payment) => !/cash/i.test(payment.payment_method))) ||
-            (exportSelection.payables && demoData.supplierPayments.some((payment) => !/cash/i.test(payment.payment_method)));
-          const hasCashPayments =
-            (exportSelection.receivables && demoData.customerPayments.some((payment) => /cash/i.test(payment.payment_method))) ||
-            (exportSelection.payables && demoData.supplierPayments.some((payment) => /cash/i.test(payment.payment_method)));
-          if (hasNonCashPayments) ledgers.push({ name: bankLedger.trim() || "Bank", parent: "Bank Accounts" });
-          if (hasCashPayments) ledgers.push({ name: cashLedger.trim() || "Cash", parent: "Cash-in-Hand" });
-        }
-        const uniqueLedgers = [...new Map(ledgers.map((ledger) => [`${ledger.name.toLowerCase()}|${ledger.parent.toLowerCase()}`, ledger])).values()];
-        const mastersXml = buildTallyMastersImportXml({
-          companyName,
-          ledgers: uniqueLedgers,
-          stockItems: [...stockItemsByKey.values()],
-          units: [...unitsByName.values()],
-        });
-        downloadXmlFile(mastersXml, `tally-masters-${companyId}-${exportDate}.xml`);
-      }
       downloadXmlFile(result.xml, `tally-transactions-${companyId}-${exportDate}.xml`);
       setExportOpen(false);
       toast.success(`Exported ${result.voucherCount} Tally vouchers`, {
         description: result.skippedOrderCount
           ? `${result.skippedOrderCount} customer order(s) without saved item lines were skipped.`
-          : demoData
-            ? "Downloaded Masters and Transactions XML. In TallyPrime, import Masters first, then Transactions."
-            : "Transactions XML downloaded. Import it in TallyPrime under Import → Transactions.",
+          : "Transactions XML downloaded. Import it in TallyPrime under Import → Transactions.",
       });
     } catch (err) {
       toast.error("Could not export Tally XML", {
@@ -378,7 +288,6 @@ export function DocumentsWorkspace({ tallyExportPage = false }: { tallyExportPag
             onChange={(event) => {
               setExportCompany(event.target.value as CompanyId | "");
               setTallyCompanyName("");
-              setExportTallyDemoOnly(false);
             }}
             required
           >
@@ -420,22 +329,6 @@ export function DocumentsWorkspace({ tallyExportPage = false }: { tallyExportPag
         <p className="mt-1 text-[11px] text-muted-foreground">Dates are inclusive. Leave both blank to include all available dates.</p>
       </div>
 
-      <label className={`flex cursor-pointer items-start gap-3 rounded-lg border border-border p-3 ${exportCompany !== "asian" ? "opacity-60" : ""}`}>
-        <input
-          type="checkbox"
-          checked={exportTallyDemoOnly}
-          disabled={exportCompany !== "asian"}
-          onChange={(event) => setExportTallyDemoOnly(event.target.checked)}
-          className="mt-0.5 size-4 accent-primary"
-        />
-        <span>
-          <span className="block text-xs font-semibold">Export demo transactions only</span>
-          <span className="mt-0.5 block text-[11px] text-muted-foreground">
-            Downloads Masters + Transactions XML in Asian Apex TallyPrime format (same Import Data layout as Payment_119 / Receipt_185 / AAC_S* / Purchase_* exports). Sample set is dated 31 Dec 2026 for Educational mode. Set company name exactly (e.g. Test or M/s Asian Apex & Company(2021-22)). Import Masters first, then Transactions.
-          </span>
-        </span>
-      </label>
-
       <fieldset className="space-y-2">
         <legend className="mb-2 text-xs font-bold">Transactions to include</legend>
         {([
@@ -471,11 +364,7 @@ export function DocumentsWorkspace({ tallyExportPage = false }: { tallyExportPag
       </details>
 
       <div className="rounded-lg border border-amber-300/70 bg-amber-50/70 p-3 text-[11px] leading-relaxed text-amber-950 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
-        {exportTallyDemoOnly ? (
-          <>For the demo export, import <strong>tally-masters</strong> first with <strong>Alt+O → Import → Masters</strong>, then import <strong>tally-transactions</strong> with <strong>Alt+O → Import → Transactions</strong>. This creates the sample customer, supplier, stock item, unit, and ledgers in the selected TallyPrime company.</>
-        ) : (
-          <>Before importing, make sure the matching customer and supplier ledgers, stock items, units, and ledger names exist in TallyPrime. Then use <strong>Alt+O → Import → Transactions</strong> and select the downloaded XML file.</>
-        )}
+        Before importing, make sure the matching customer and supplier ledgers, stock items, units, and ledger names exist in TallyPrime. Then use <strong>Alt+O → Import → Transactions</strong> and select the downloaded XML file.
         <span className="mt-1 block">Invoice GST ledger splits are exported only when the source records provide them; otherwise, the available total is posted to the selected Sales or Purchase ledger.</span>
       </div>
 

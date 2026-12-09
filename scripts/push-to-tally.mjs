@@ -97,6 +97,12 @@ const tx = buildTallyImportXml({
   companyName: preferred,
   companyGstin: "29ACNPY2585M1ZF",
   companyState: "Karnataka",
+  companyAddress: [
+    '#1963/A,"Sri Ganapa",BCCHS Layout,',
+    "Raghuvanahalli, Bangalore-560109",
+    "9483389387 / 9686709673",
+    "E-Mail : asianapex15@gmail.com",
+  ],
   selected,
   salesLedger: "IGST Sales @ 18%",
   purchaseLedger: "IGST Purchase @ 18%",
