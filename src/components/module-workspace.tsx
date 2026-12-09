@@ -4511,6 +4511,35 @@ export function ModuleWorkspace({
                                       Pay
                                     </Button>
                                   )}
+                                  {hasPermission("purchases.create") && (
+                                    <Button
+                                      size="icon"
+                                      variant="ghost"
+                                      className="size-7 text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                                      title={
+                                        Number(p.received_quantity || 0) > 0 || p.status === "Received"
+                                          ? "Cannot delete after stock is received"
+                                          : Number(p.paid_amount || 0) > 0
+                                            ? "Cannot delete after a payment is recorded"
+                                            : "Delete purchase order"
+                                      }
+                                      aria-label={`Delete purchase order ${p.id}`}
+                                      disabled={Number(p.received_quantity || 0) > 0 || p.status === "Received" || Number(p.paid_amount || 0) > 0}
+                                      onClick={() => {
+                                        setDeleteTarget({
+                                          type: "Purchase Order",
+                                          id: p.id,
+                                          name: `#${p.id} · ${p.product_name} (${p.supplier_name})`,
+                                          onDelete: async () => {
+                                            await deletePurchaseOrder(p.id, currentUser?.name);
+                                            setDbPOs((previous) => previous.filter((item) => item.id !== p.id));
+                                          },
+                                        });
+                                      }}
+                                    >
+                                      <Trash2 className="size-3.5" />
+                                    </Button>
+                                  )}
                                 </div>
                               </td>
                             </tr>
@@ -9631,12 +9660,20 @@ export function ModuleWorkspace({
                       Edit
                     </Button>
                   )}
-                  {isSuperAdmin && (
+                  {hasPermission("purchases.create") && (
                     <Button
                       size="icon"
                       variant="ghost"
                       className="size-7 text-muted-foreground hover:text-destructive hover:bg-destructive/10 cursor-pointer"
-                      title="Delete Purchase Order"
+                      title={
+                        Number(p.received_quantity || 0) > 0 || p.status === "Received"
+                          ? "Cannot delete after stock is received"
+                          : Number(p.paid_amount || 0) > 0
+                            ? "Cannot delete after a payment is recorded"
+                            : "Delete purchase order"
+                      }
+                      aria-label={`Delete purchase order ${p.id}`}
+                      disabled={Number(p.received_quantity || 0) > 0 || p.status === "Received" || Number(p.paid_amount || 0) > 0}
                       onClick={() => {
                         setDeleteTarget({
                           type: "Purchase Order",
@@ -15018,7 +15055,7 @@ export function ModuleWorkspace({
         </SheetContent>
       </Sheet>
 
-      {/* SUPER ADMIN CONFIRM DELETE DIALOG */}
+      {/* CONFIRM PERMANENT DELETE DIALOG */}
       <Sheet open={!!deleteTarget} onOpenChange={(open) => !open && setDeleteTarget(null)}>
         <SheetContent className="sm:max-w-md">
           <SheetHeader>
@@ -15031,7 +15068,7 @@ export function ModuleWorkspace({
                   Delete {deleteTarget?.type}?
                 </SheetTitle>
                 <SheetDescription className="text-xs">
-                  Super Admin Permanent Deletion
+                  Confirm permanent deletion
                 </SheetDescription>
               </div>
             </div>
@@ -15041,8 +15078,9 @@ export function ModuleWorkspace({
               <p className="text-muted-foreground">Are you sure you want to permanently delete:</p>
               <p className="font-bold text-sm text-foreground">"{deleteTarget?.name}"</p>
               <p className="text-[11px] text-muted-foreground leading-relaxed">
-                As Super Admin, this action will permanently remove this record from the Supabase
-                database. This operation cannot be reversed.
+                This action permanently removes this record from the workspace and cannot be
+                reversed. A purchase order cannot be deleted after stock has been received or a
+                payment has been recorded.
               </p>
             </div>
             <div className="flex items-center gap-3 pt-2">

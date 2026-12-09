@@ -4321,17 +4321,30 @@ export async function updateFieldVisit(payload: {
 }
 
 export async function deletePurchaseOrder(poId: string, adminName: string = "Super Admin") {
-  const actor = await requireSuperAdmin();
+  const actor = await requirePermission("purchases.create");
   adminName = actor.name || adminName;
+  const { data: existing, error: fetchError } = await supabase
+    .from("purchase_orders")
+    .select("id, company_id, product_name, status, received_quantity, paid_amount")
+    .eq("id", poId)
+    .maybeSingle();
+  if (fetchError) throw fetchError;
+  if (!existing) throw new Error(`Purchase order #${poId} was not found.`);
+  if (Number(existing.received_quantity || 0) > 0 || existing.status === "Received") {
+    throw new Error("This PO has received stock and cannot be deleted. Keep it for the inventory and audit trail.");
+  }
+  if (Number(existing.paid_amount || 0) > 0) {
+    throw new Error("A payment is recorded against this PO, so it cannot be deleted. Keep it for the accounts audit trail.");
+  }
   const { error } = await supabase.from("purchase_orders").delete().eq("id", poId);
   if (error) throw error;
   await logAudit({
     userName: adminName,
-    companyId: "all",
+    companyId: existing.company_id || "all",
     module: "procurement",
     action: "purchase_order_deleted",
     recordId: poId,
-    description: `${adminName} permanently deleted Purchase Order #${poId}`,
+    description: `${adminName} permanently deleted Purchase Order #${poId} (${existing.product_name})`,
   });
   return { success: true };
 }
