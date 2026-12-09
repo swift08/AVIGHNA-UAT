@@ -2182,7 +2182,12 @@ html.driver-mobile {
 html.driver-mobile .workspace.driver-mobile {
   width: var(--phone-shell-width);
   margin-inline: auto;
-  min-height: 100vh;
+  height: 100dvh;
+  max-height: 100dvh;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   background: var(--background);
   box-shadow: 0 0 0 1px var(--border);
 }
@@ -2191,11 +2196,15 @@ html.driver-mobile .sidebar {
 }
 html.driver-mobile .main-shell {
   margin-left: 0 !important;
-  padding-bottom: 80px !important;
+  padding-bottom: calc(80px + env(safe-area-inset-bottom, 0px)) !important;
   width: 100%;
   max-width: 100%;
   min-width: 0;
+  min-height: 0;
+  flex: 1 1 auto;
   overflow-x: clip;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   box-sizing: border-box;
 }
 html.driver-mobile .mobile-nav-trigger {
@@ -2306,9 +2315,11 @@ html.driver-mobile .field-orders-toolbar,
 .field-role .field-orders-toolbar {
   margin: 0;
 }
-html.driver-mobile .orders-sales-actions,
-.field-role .orders-sales-actions {
-  padding: 8px 10px 0;
+html.driver-mobile .orders-sales-page,
+.field-role .orders-sales-page {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 html.driver-mobile .sales-receivables,
 .field-role .sales-receivables {
@@ -2326,6 +2337,7 @@ html.driver-mobile .sd-ref-panel,
 html.driver-mobile .lead-card,
 html.driver-mobile .customer-card,
 html.driver-mobile .orders-directory-card,
+html.driver-mobile .orders-sales-pending-card,
 .field-role .panel,
 .field-role .module-item,
 .field-role .inventory-card,
@@ -2333,7 +2345,8 @@ html.driver-mobile .orders-directory-card,
 .field-role .sd-ref-panel,
 .field-role .lead-card,
 .field-role .customer-card,
-.field-role .orders-directory-card {
+.field-role .orders-directory-card,
+.field-role .orders-sales-pending-card {
   border: 1px solid var(--border) !important;
   border-radius: 12px !important;
   box-shadow: 0 1px 2px color-mix(in srgb, #000 3%, transparent);
@@ -2351,6 +2364,9 @@ html.driver-mobile .sd-ref-company-select,
   box-sizing: border-box;
 }
 html.driver-mobile .topbar {
+  position: sticky;
+  top: 0;
+  z-index: 25;
   height: 56px;
   padding-inline: 10px;
   overflow: hidden;
@@ -2501,6 +2517,146 @@ html.driver-mobile .logistics-card,
 html.driver-mobile .panel,
 html.driver-mobile .kpi {
   min-width: 0;
+}
+/* Customer dossier: phone shell is ~430px but viewport can be desktop-wide,
+   so min-width media queries must not create a 2-column overflow layout. */
+html.driver-mobile .customer-dossier-content,
+.field-role .customer-dossier-content {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: clip;
+  gap: 6px !important;
+}
+html.driver-mobile .customer-dossier-content .page-heading,
+.field-role .customer-dossier-content .page-heading {
+  font-size: 18px !important;
+  line-height: 1.25 !important;
+}
+html.driver-mobile .customer-dossier-topbar,
+.field-role .customer-dossier-topbar {
+  margin: 0 !important;
+}
+html.driver-mobile .customer-dossier-topbar button,
+.field-role .customer-dossier-topbar button {
+  margin-bottom: 0 !important;
+}
+html.driver-mobile .customer-dossier-page,
+.field-role .customer-dossier-page {
+  margin-top: 4px !important;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+html.driver-mobile .customer-dossier-identity,
+.field-role .customer-dossier-identity {
+  margin-bottom: 8px !important;
+  padding: 10px 12px !important;
+  gap: 10px !important;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+html.driver-mobile .customer-dossier-meta,
+.field-role .customer-dossier-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px !important;
+}
+html.driver-mobile .customer-dossier-actions,
+.field-role .customer-dossier-actions {
+  display: grid !important;
+  grid-template-columns: 1fr 1fr !important;
+  gap: 8px !important;
+  width: 100%;
+  padding-bottom: 8px !important;
+  margin: 0 !important;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+html.driver-mobile .customer-dossier-actions > :first-child,
+.field-role .customer-dossier-actions > :first-child {
+  grid-column: 1 / -1;
+}
+html.driver-mobile .customer-dossier-actions button,
+.field-role .customer-dossier-actions button {
+  width: 100% !important;
+  min-width: 0 !important;
+  justify-content: center;
+  height: 40px !important;
+  padding-inline: 10px !important;
+}
+html.driver-mobile .customer-dossier-body,
+.field-role .customer-dossier-body {
+  display: flex !important;
+  flex-direction: column !important;
+  grid-template-columns: none !important;
+  gap: 10px !important;
+  margin-top: 0 !important;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+html.driver-mobile .customer-dossier-body > *,
+.field-role .customer-dossier-body > * {
+  grid-column: auto !important;
+  grid-row: auto !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  box-sizing: border-box;
+}
+html.driver-mobile .customer-dossier-body .rounded-2xl,
+.field-role .customer-dossier-body .rounded-2xl {
+  padding: 12px !important;
+  border-radius: 12px !important;
+}
+html.driver-mobile .customer-dossier-body .rounded-xl,
+.field-role .customer-dossier-body .rounded-xl {
+  padding: 10px !important;
+}
+html.driver-mobile .main-shell::-webkit-scrollbar {
+  width: 4px;
+}
+html.driver-mobile .main-shell::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted-foreground) 35%, transparent);
+  border-radius: 999px;
+}
+html.driver-mobile .customer-dossier-body .space-y-4,
+.field-role .customer-dossier-body .space-y-4 {
+  gap: 10px;
+}
+html.driver-mobile .customer-dossier-body .space-y-4 > :not([hidden]) ~ :not([hidden]),
+.field-role .customer-dossier-body .space-y-4 > :not([hidden]) ~ :not([hidden]) {
+  margin-top: 10px;
+}
+html.driver-mobile .customer-dossier-body .space-y-3 > :not([hidden]) ~ :not([hidden]),
+.field-role .customer-dossier-body .space-y-3 > :not([hidden]) ~ :not([hidden]) {
+  margin-top: 8px;
+}
+html.driver-mobile .customer-dossier-content .sm\:grid-cols-2,
+html.driver-mobile .customer-dossier-content .customer-dossier-facts,
+html.driver-mobile .customer-dossier-content .grid.sm\:grid-cols-2,
+.field-role .customer-dossier-content .sm\:grid-cols-2,
+.field-role .customer-dossier-content .customer-dossier-facts {
+  grid-template-columns: 1fr !important;
+}
+html.driver-mobile .accounts-invoice-filters,
+.field-role .accounts-invoice-filters {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 10px 12px;
+}
+html.driver-mobile .accounts-invoice-filters > *,
+.field-role .accounts-invoice-filters > * {
+  width: 100%;
+  min-width: 0;
+  flex: none;
+}
+.field-role .main-shell {
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 html.driver-mobile .content input,
 html.driver-mobile .content select,
@@ -3043,6 +3199,58 @@ html.driver-mobile .field-visit-rail-card {
   font-size: 11px;
   color: var(--muted-foreground);
   overflow-wrap: anywhere;
+}
+.orders-sales-page {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.orders-sales-list {
+  display: grid;
+  gap: 8px;
+}
+.orders-sales-pending-card {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+  cursor: default;
+  min-width: 0;
+}
+.orders-sales-pending {
+  text-align: right;
+  flex-shrink: 0;
+}
+.orders-sales-pending-label {
+  margin: 0;
+  font-size: 10px;
+  font-weight: 650;
+  color: var(--muted-foreground);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.orders-sales-pending-value {
+  margin: 2px 0 0;
+  font-size: 15px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+.orders-sales-pending-value.is-due {
+  color: var(--foreground);
+}
+.orders-sales-pending-value.is-settled {
+  color: #047857;
+}
+.orders-sales-pending-value.is-muted {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 650;
 }
 .orders-directory-card-actions {
   display: flex;
@@ -6167,24 +6375,22 @@ html.driver-mobile .sd-ref-company,
   min-width: 0;
   display: flex;
 }
-html.driver-mobile .sd-ref-company-select,
-.field-role .sd-ref-company-select,
+html.driver-mobile .content select.sd-ref-company-select,
+.field-role .content select.sd-ref-company-select,
 html.driver-mobile .sd-ref-date,
 .field-role .sd-ref-date {
-  height: 36px;
-  min-height: 36px;
-  max-height: 36px;
+  height: 48px;
+  min-height: 48px;
+  max-height: 48px;
   box-sizing: border-box;
+  padding: 0 10px;
+  line-height: 1;
 }
-html.driver-mobile .sd-ref-company-select,
-.field-role .sd-ref-company-select {
+html.driver-mobile .content select.sd-ref-company-select,
+.field-role .content select.sd-ref-company-select {
   width: 100%;
   max-width: none;
-}
-html.driver-mobile .field-control,
-.field-role .field-control {
-  height: 36px;
-  min-height: 36px;
+  font-size: 12px !important;
 }
 html.driver-mobile .sd-ref-header-copy,
 .field-role .sd-ref-header-copy {
@@ -6202,18 +6408,14 @@ html.driver-mobile .sd-ref-header-actions,
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
-  align-items: stretch;
+  align-items: center;
+  min-height: 48px;
 }
 html.driver-mobile .sd-ref-date,
 .field-role .sd-ref-date {
   width: auto;
   min-width: 0;
-  height: 36px;
-  min-height: 36px;
-  max-height: 36px;
   justify-content: flex-start;
-  padding: 0 10px;
-  box-sizing: border-box;
 }
 html.driver-mobile .sd-ref-date span,
 .field-role .sd-ref-date span {

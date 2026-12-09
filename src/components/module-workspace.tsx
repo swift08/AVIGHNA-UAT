@@ -4357,7 +4357,7 @@ export function ModuleWorkspace({
         <TaskWorkspace />
       ) : module === "orders" ? (
         <>
-          {currentUser?.role === "sales" || currentUser?.role === "logistics" ? (
+          {currentUser?.role === "sales" ? null : currentUser?.role === "logistics" ? (
             <div className="field-control-lane field-orders-toolbar">
               <select
                 aria-label="Filter order status"
@@ -4400,9 +4400,10 @@ export function ModuleWorkspace({
               <span className="ml-auto text-xs text-muted-foreground">{rows.length} orders</span>
             </div>
           )}
-          <section className="panel">
+          {currentUser?.role === "sales" ? (
             <OrderTable
               rows={rows}
+              invoices={dbInvoices}
               onRefresh={reloadData}
               initialCustomerName={routerSearch?.["customer"]}
               initialCompanyId={routerSearch?.["company"]}
@@ -4411,7 +4412,21 @@ export function ModuleWorkspace({
                 routerSearch?.["openCreate"] === true || routerSearch?.["openCreate"] === "true"
               }
             />
-          </section>
+          ) : (
+            <section className="panel">
+              <OrderTable
+                rows={rows}
+                invoices={dbInvoices}
+                onRefresh={reloadData}
+                initialCustomerName={routerSearch?.["customer"]}
+                initialCompanyId={routerSearch?.["company"]}
+                initialNotes={routerSearch?.["notes"]}
+                openCreateOnMount={
+                  routerSearch?.["openCreate"] === true || routerSearch?.["openCreate"] === "true"
+                }
+              />
+            </section>
+          )}
         </>
       ) : module === "suppliers" && !supplierId && tab === "Supplier POs" ? (
         <div className="space-y-4">
@@ -4616,6 +4631,7 @@ export function ModuleWorkspace({
           <section className="panel">
             <OrderTable
               rows={dbOrders}
+              invoices={dbInvoices}
               onRefresh={reloadData}
               initialCustomerName={routerSearch?.["customer"]}
               initialCompanyId={routerSearch?.["company"]}
@@ -6080,8 +6096,8 @@ export function ModuleWorkspace({
               </div>
 
               {/* Filter bar matching reference UI */}
-              <div className="p-4 border-b border-border bg-muted/20 flex flex-wrap items-center gap-3">
-                <div className="relative flex-1 min-w-[200px]">
+              <div className="accounts-invoice-filters p-4 border-b border-border bg-muted/20 flex flex-wrap items-center gap-3">
+                <div className="relative flex-1 min-w-0 basis-full sm:basis-auto sm:min-w-[200px]">
                   <Search className="size-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
                   <input
                     type="text"
@@ -6092,7 +6108,7 @@ export function ModuleWorkspace({
                   />
                 </div>
 
-                <div className="w-36">
+                <div className="min-w-0 flex-1 sm:w-36 sm:flex-none">
                   <select
                     value={invoiceStatusFilter}
                     onChange={(e) => setInvoiceStatusFilter(e.target.value)}
@@ -6107,7 +6123,7 @@ export function ModuleWorkspace({
                   </select>
                 </div>
 
-                <div className="w-36">
+                <div className="min-w-0 flex-1 sm:w-36 sm:flex-none">
                   <select
                     value={invoiceDateFilter}
                     onChange={(e) => setInvoiceDateFilter(e.target.value)}
@@ -6121,7 +6137,7 @@ export function ModuleWorkspace({
                   </select>
                 </div>
 
-                <label className="flex items-center gap-2 text-xs text-foreground cursor-pointer select-none px-2.5 py-1.5 rounded-lg border border-border bg-background hover:bg-muted/50">
+                <label className="flex items-center gap-2 text-xs text-foreground cursor-pointer select-none px-2.5 py-1.5 rounded-lg border border-border bg-background hover:bg-muted/50 w-full sm:w-auto">
                   <input
                     type="checkbox"
                     checked={invoiceOverdueOnly}
@@ -11112,13 +11128,19 @@ export function ModuleWorkspace({
                 <span className="status success text-xs font-semibold py-0.5 px-2.5">
                   {selectedCustomerDetails.status}
                 </span>
-                <span className="text-xs font-semibold text-muted-foreground">
-                  {companies.find((c) => c.id === selectedCustomerDetails.company_id)?.name ||
+                <span className="text-xs font-semibold text-muted-foreground truncate">
+                  {companies.find((c) => c.id === selectedCustomerDetails.company_id)?.short ||
+                    companies.find((c) => c.id === selectedCustomerDetails.company_id)?.name ||
                     "Avighna Group"}
                 </span>
               </div>
-              <p className="customer-dossier-meta text-xs text-muted-foreground mt-1.5 font-mono">
-                Customer ID {selectedCustomerDetails.id || "—"}
+              <p
+                className="customer-dossier-meta text-xs text-muted-foreground mt-1.5 font-mono"
+                title={selectedCustomerDetails.id || undefined}
+              >
+                {selectedCustomerDetails.id
+                  ? `ID ${selectedCustomerDetails.id.slice(0, 8)}…`
+                  : "ID —"}
               </p>
             </div>
           </div>
@@ -11252,9 +11274,9 @@ export function ModuleWorkspace({
                       </Button>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div className="customer-dossier-facts grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
                       {/* Contact Person */}
-                      <div className="p-3 rounded-xl bg-muted/30 border border-border/50">
+                      <div className="p-3 rounded-xl bg-muted/30 border border-border/50 min-w-0">
                         <span className="text-muted-foreground block text-[11px] font-medium flex items-center gap-1.5 mb-1">
                           <Users className="size-3.5 text-primary" /> Contact Person
                         </span>
@@ -11532,7 +11554,7 @@ export function ModuleWorkspace({
                           </div>
 
                           {commercialItems.length > 0 ? (
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <div className="customer-dossier-facts grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                               {commercialItems.map((item, idx) => {
                                 const isEst = item.label.toLowerCase().includes("est");
                                 const isProduct = item.label.toLowerCase().includes("product");
@@ -11651,9 +11673,7 @@ export function ModuleWorkspace({
                         </div>
                       ))}
                       {invoices.length === 0 && (
-                        <p className="text-xs text-muted-foreground py-2 text-center">
-                          No invoices yet.
-                        </p>
+                        <p className="text-[11px] text-muted-foreground">None yet.</p>
                       )}
                     </div>
                     <div className="space-y-2">
@@ -11672,9 +11692,7 @@ export function ModuleWorkspace({
                         </div>
                       ))}
                       {payments.length === 0 && (
-                        <p className="text-xs text-muted-foreground py-2 text-center">
-                          No payments recorded.
-                        </p>
+                        <p className="text-[11px] text-muted-foreground">None recorded.</p>
                       )}
                     </div>
                   </div>
@@ -11728,9 +11746,7 @@ export function ModuleWorkspace({
                       o.customer_name.trim().toLowerCase() ===
                         selectedCustomerDetails.name.trim().toLowerCase(),
                   ).length === 0 && (
-                    <p className="text-xs text-muted-foreground py-3 text-center bg-muted/20 rounded-xl">
-                      No orders placed yet.
-                    </p>
+                    <p className="text-[11px] text-muted-foreground">No orders yet.</p>
                   )}
                 </div>
               </div>
@@ -11739,7 +11755,7 @@ export function ModuleWorkspace({
               <div className="p-4 sm:p-5 rounded-2xl border border-border bg-card space-y-3 shadow-xs">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-2">
                   <MapPin className="size-3.5 text-primary" />
-                  Field Visits Conducted (
+                  Field Visits (
                   {
                     visibleFieldVisits.filter(
                       (v) => v.customer_name === selectedCustomerDetails.name,
@@ -11764,7 +11780,7 @@ export function ModuleWorkspace({
                             {v.scheduled_date}
                           </span>
                         </div>
-                        <p className="text-[11px] text-muted-foreground line-clamp-2 text-left min-h-[2rem]">
+                        <p className="text-[11px] text-muted-foreground line-clamp-2 text-left">
                           {v.outcome_notes || "No outcome notes yet."}
                         </p>
                         <span className="mt-auto text-[11px] font-semibold text-primary self-end">
@@ -11776,9 +11792,7 @@ export function ModuleWorkspace({
                 {visibleFieldVisits.filter(
                   (v) => v.customer_name === selectedCustomerDetails.name,
                 ).length === 0 && (
-                  <p className="text-xs text-muted-foreground py-3 text-center bg-muted/20 rounded-xl">
-                    No field visits on record.
-                  </p>
+                  <p className="text-[11px] text-muted-foreground">No visits on record.</p>
                 )}
               </div>
           </div>
