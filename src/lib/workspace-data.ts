@@ -285,10 +285,10 @@ export const tallyExportDemoTransactions: Array<{
         notes: JSON.stringify({
           text: "Tally export demo supplier invoice",
           invoiceNumber: "SUP-INV-TALLY-DEMO-001",
-          invoiceDate: "2026-12-09",
+          invoiceDate: "2026-12-31",
           invoiceAmount: 1603.4,
         }),
-        created_at: "2026-12-09T09:00:00.000Z",
+        created_at: "2026-12-31T09:00:00.000Z",
       },
     ],
     customerOrders: [
@@ -306,7 +306,7 @@ export const tallyExportDemoTransactions: Array<{
         delivery_address: "Tally export demo delivery address",
         expected_delivery: "2026-12-12",
         shortage_approved: false,
-        created_at: "2026-12-09T09:15:00.000Z",
+        created_at: "2026-12-31T09:15:00.000Z",
         order_source: "verbal",
         line_items: [
           {
@@ -330,7 +330,7 @@ export const tallyExportDemoTransactions: Array<{
         remaining_amount: 850,
         due_date: "2026-12-16",
         status: "Partially Paid",
-        created_at: "2026-12-09T09:30:00.000Z",
+        created_at: "2026-12-31T09:30:00.000Z",
       },
     ],
     customerPayments: [
@@ -342,7 +342,7 @@ export const tallyExportDemoTransactions: Array<{
         payment_method: "Bank Transfer",
         reference_number: "TALLY-DEMO-UTR-001",
         notes: "Sample customer receipt for Tally XML import testing",
-        created_at: "2026-12-09T10:00:00.000Z",
+        created_at: "2026-12-31T10:00:00.000Z",
       },
     ],
     supplierPayments: [
@@ -355,9 +355,9 @@ export const tallyExportDemoTransactions: Array<{
         payment_method: "Cheque",
         reference_number: "TALLY-DEMO-CHEQUE-001",
         paid_to: "Gujarat Ambuja Export Limited",
-        paid_date: "2026-12-09",
+        paid_date: "2026-12-31",
         notes: "Sample supplier cheque payment for Tally XML import testing",
-        created_at: "2026-12-09T10:15:00.000Z",
+        created_at: "2026-12-31T10:15:00.000Z",
       },
     ],
   },

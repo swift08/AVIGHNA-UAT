@@ -419,7 +419,7 @@ export function DocumentsWorkspace({ tallyExportPage = false }: { tallyExportPag
         <span>
           <span className="block text-xs font-semibold">Export demo transactions only</span>
           <span className="mt-0.5 block text-[11px] text-muted-foreground">
-            Downloads a Masters XML and a Transactions XML for the 6 Asian Apex sample vouchers dated 9 Dec 2026. Import Masters first, then Transactions. Saved company transactions are not included; samples are never saved as business records.
+            Downloads a Masters XML and a Transactions XML for 6 Asian Apex sample vouchers dated 31 Dec 2026, which is accepted in TallyPrime Educational mode. Import Masters first, then Transactions. Saved company transactions are not included; samples are never saved as business records.
           </span>
         </span>
       </label>
