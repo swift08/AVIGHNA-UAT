@@ -48,6 +48,12 @@ import {
   readVisitCameraDraft,
   requestFieldPermissions,
 } from "@/lib/live-capture";
+import {
+  getWarehousePrefs,
+  subscribeWarehousePrefs,
+  warehouseUi,
+  type WarehousePrefs,
+} from "@/lib/warehouse-prefs";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -172,6 +178,37 @@ function navLabel(
   return item.name;
 }
 
+function LogisticsBottomNav({ path }: { path: string }) {
+  const [prefs, setPrefs] = useState<WarehousePrefs>(() => getWarehousePrefs());
+  const search = useRouterState({
+    select: (s) => (s.location.search as { view?: string }) || {},
+  });
+  useEffect(() => subscribeWarehousePrefs(setPrefs), []);
+  const t = (key: "navWarehouse" | "navSettings") => warehouseUi(prefs.lang, key);
+  const onSettings = search.view === "settings";
+  const onWarehouse = path === "/logistics" || path === "/" ? !onSettings : false;
+
+  return (
+    <>
+      <Link
+        to="/logistics"
+        className={`mobile-bottom-nav-item ${onWarehouse ? "active" : ""}`}
+      >
+        <Truck className="size-4" />
+        <span>{t("navWarehouse")}</span>
+      </Link>
+      <Link
+        to="/logistics"
+        search={{ view: "settings" }}
+        className={`mobile-bottom-nav-item ${onSettings ? "active" : ""}`}
+      >
+        <Settings2 className="size-4" />
+        <span>{t("navSettings")}</span>
+      </Link>
+    </>
+  );
+}
+
 function navVisible(
   item: (typeof navigation)[number]["items"][number],
   role: string | undefined,
@@ -195,6 +232,10 @@ function navVisible(
   }
   // Sales uses "Payments due" instead of the Finance Accounts link.
   if (item.name === "Accounts" && normalized === "sales") return false;
+  // Warehouse Manager: photo desk only (supplier + customer).
+  if (normalized === "logistics") {
+    return item.url === "/logistics";
+  }
   // Supervisor accesses Supplier POs inside Suppliers and Customer Orders/POs inside Customers.
   if (normalized === "supervisor" && (item.url === "/purchases" || item.url === "/orders")) {
     return false;
@@ -750,67 +791,75 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
             </>
           ) : (
             <>
-              <Link to="/" className={`mobile-bottom-nav-item ${path === "/" ? "active" : ""}`}>
-                <LayoutDashboard className="size-4" />
-                <span>Home</span>
-              </Link>
-              {hasPermission("orders.view") && (
-                <Link
-                  to="/orders"
-                  className={`mobile-bottom-nav-item ${
-                    path === "/orders" || path.startsWith("/orders/") ? "active" : ""
-                  }`}
-                >
-                  <ShoppingBag className="size-4" />
-                  <span>Orders</span>
-                </Link>
-              )}
-              {currentUser?.role === "sales" && hasPermission("field_visits.view") && (
-                <Link
-                  to="/field-visits"
-                  className={`mobile-bottom-nav-item ${
-                    path === "/field-visits" || path.startsWith("/field-visits/") ? "active" : ""
-                  }`}
-                >
-                  <MapPin className="size-4" />
-                  <span>Visits</span>
-                </Link>
-              )}
-              {currentUser?.role !== "sales" && hasPermission("inventory.view") && (
-                <Link
-                  to="/inventory"
-                  className={`mobile-bottom-nav-item ${path === "/inventory" ? "active" : ""}`}
-                >
-                  <Package className="size-4" />
-                  <span>Stock</span>
-                </Link>
-              )}
-              {hasPermission("logistics.view") && (
-                <Link
-                  to="/logistics"
-                  className={`mobile-bottom-nav-item ${path === "/logistics" ? "active" : ""}`}
-                >
-                  <Truck className="size-4" />
-                  <span>Warehouse</span>
-                </Link>
-              )}
-              {currentUser.role === "sales" && hasPermission("customers.view") && (
-                <Link
-                  to="/customers"
-                  className={`mobile-bottom-nav-item ${path === "/customers" || path.startsWith("/customers/") ? "active" : ""}`}
-                >
-                  <Building2 className="size-4" />
-                  <span>Receivables</span>
-                </Link>
-              )}
-              {currentUser.role === "sales" && hasPermission("tasks.view") && (
-                <Link
-                  to="/tasks"
-                  className={`mobile-bottom-nav-item ${path === "/tasks" ? "active" : ""}`}
-                >
-                  <ListTodo className="size-4" />
-                  <span>Work</span>
-                </Link>
+              {currentUser?.role === "logistics" ? (
+                <LogisticsBottomNav path={path} />
+              ) : (
+                <>
+                  <Link to="/" className={`mobile-bottom-nav-item ${path === "/" ? "active" : ""}`}>
+                    <LayoutDashboard className="size-4" />
+                    <span>Home</span>
+                  </Link>
+                  {hasPermission("orders.view") && (
+                    <Link
+                      to="/orders"
+                      className={`mobile-bottom-nav-item ${
+                        path === "/orders" || path.startsWith("/orders/") ? "active" : ""
+                      }`}
+                    >
+                      <ShoppingBag className="size-4" />
+                      <span>Orders</span>
+                    </Link>
+                  )}
+                  {currentUser?.role === "sales" && hasPermission("field_visits.view") && (
+                    <Link
+                      to="/field-visits"
+                      className={`mobile-bottom-nav-item ${
+                        path === "/field-visits" || path.startsWith("/field-visits/") ? "active" : ""
+                      }`}
+                    >
+                      <MapPin className="size-4" />
+                      <span>Visits</span>
+                    </Link>
+                  )}
+                  {currentUser?.role !== "sales" && hasPermission("inventory.view") && (
+                    <Link
+                      to="/inventory"
+                      className={`mobile-bottom-nav-item ${path === "/inventory" ? "active" : ""}`}
+                    >
+                      <Package className="size-4" />
+                      <span>Stock</span>
+                    </Link>
+                  )}
+                  {hasPermission("logistics.view") && (
+                    <Link
+                      to="/logistics"
+                      className={`mobile-bottom-nav-item ${path === "/logistics" ? "active" : ""}`}
+                    >
+                      <Truck className="size-4" />
+                      <span>Warehouse</span>
+                    </Link>
+                  )}
+                  {currentUser.role === "sales" && hasPermission("customers.view") && (
+                    <Link
+                      to="/customers"
+                      className={`mobile-bottom-nav-item ${
+                        path === "/customers" || path.startsWith("/customers/") ? "active" : ""
+                      }`}
+                    >
+                      <Building2 className="size-4" />
+                      <span>Receivables</span>
+                    </Link>
+                  )}
+                  {currentUser.role === "sales" && hasPermission("tasks.view") && (
+                    <Link
+                      to="/tasks"
+                      className={`mobile-bottom-nav-item ${path === "/tasks" ? "active" : ""}`}
+                    >
+                      <ListTodo className="size-4" />
+                      <span>Work</span>
+                    </Link>
+                  )}
+                </>
               )}
             </>
           )}

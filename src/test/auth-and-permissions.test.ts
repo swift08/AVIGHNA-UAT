@@ -112,13 +112,16 @@ describe("Avighna One — Authentication, Security & Granular Permissions Audit"
       expect(hasUserPermission(logistics, "finance.view_amounts")).toBe(false);
     });
 
-    it("logistics role handles deliveries only — no purchases review or receive", () => {
+    it("logistics role is photo desk only — no purchases UI, finance, or order approve", () => {
       const logistics = SYSTEM_USERS.find((u) => u.role === "logistics")!;
       expect(hasUserPermission(logistics, "logistics.view")).toBe(true);
       expect(hasUserPermission(logistics, "logistics.dispatch")).toBe(true);
       expect(hasUserPermission(logistics, "logistics.deliver")).toBe(true);
       expect(hasUserPermission(logistics, "purchases.view")).toBe(false);
       expect(hasUserPermission(logistics, "purchases.receive")).toBe(false);
+      expect(hasUserPermission(logistics, "finance.view_amounts")).toBe(false);
+      expect(hasUserPermission(logistics, "orders.view")).toBe(false);
+      expect(hasUserPermission(logistics, "orders.create")).toBe(false);
 
       expect(hasUserPermission(logistics, "purchases.create")).toBe(false);
       expect(hasUserPermission(logistics, "invoices.generate")).toBe(false);

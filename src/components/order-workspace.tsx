@@ -8,8 +8,6 @@ import {
   Plus,
   Pencil,
   Truck,
-  Upload,
-  Loader2,
   XCircle,
   Trash2,
 } from "lucide-react";
@@ -29,10 +27,6 @@ import { ROLE_NAMES, SYSTEM_USERS, type UserProfile } from "@/lib/auth-service";
 import { useWorkspace } from "./workspace-provider";
 import { PRESET_UNITS } from "./module-workspace";
 import {
-  readCustomerPoFromFile,
-  type CustomerPoReadResult,
-} from "./customer-po-extract-review";
-import {
   createOrder,
   approveOrder,
   rejectOrder,
@@ -40,7 +34,6 @@ import {
   fetchProducts,
   fetchCustomers,
   fetchPurchaseOrders,
-  updateCustomer,
   deleteOrder,
   parsePurchaseReference,
   parseOrderItemsSummary,
@@ -799,12 +792,6 @@ export function OrderTable({
   const [purchaseReference, setPurchaseReference] = useState("");
   const [purchaseRefMode, setPurchaseRefMode] = useState<"select" | "manual">("select");
   const [salesOrderMore, setSalesOrderMore] = useState(false);
-  const [poOcrBusy, setPoOcrBusy] = useState(false);
-  const [poOcrFileName, setPoOcrFileName] = useState("");
-  const [poOcrWarning, setPoOcrWarning] = useState("");
-  const [poOcrDetails, setPoOcrDetails] = useState<CustomerPoReadResult | null>(null);
-  const [poOcrApplied, setPoOcrApplied] = useState(false);
-  const [poProfileUpdating, setPoProfileUpdating] = useState(false);
 
   // Fulfillment path on create (warehouse release vs other means)
   const [createTransportMode, setCreateTransportMode] = useState<
@@ -902,222 +889,6 @@ export function OrderTable({
       product.company_id === companyId ||
       product.company_id === "all",
   );
-  const parseMoney = (value?: string) => Number((value || "").replace(/[^\d.]/g, "")) || 0;
-  const poTaxableAmount = parseMoney(poOcrDetails?.lineAmount);
-  const poGstAmount = parseMoney(poOcrDetails?.poGstAmount);
-  const poTotalAmount =
-    poOcrDetails?.poNetAmount ||
-    (poTaxableAmount + poGstAmount > 0
-      ? (poTaxableAmount + poGstAmount).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-      : "");
-  const editablePoFieldKeys: Record<string, keyof CustomerPoReadResult> = {
-    Customer: "customerName",
-    "PO number": "poNumber",
-    "PO date": "poDate",
-    "PO validity": "poValidity",
-    Product: "productName",
-    "Product code": "productCode",
-    Quantity: "quantity",
-    Unit: "unit",
-    Rate: "rate",
-    "Taxable value": "lineAmount",
-    "Total value": "poNetAmount",
-    "GST amount": "poGstAmount",
-    "GST split": "poGstBreakdown",
-    GSTIN: "gstin",
-    Email: "email",
-    Phone: "phone",
-    Website: "website",
-    CIN: "cin",
-    Address: "address",
-  };
-
-  const handleCustomerPoUpload = async (file: File) => {
-    setPoOcrBusy(true);
-    setPoOcrFileName(file.name);
-    setPoOcrWarning("");
-    setPoOcrDetails(null);
-    try {
-      const [products, customers] = await Promise.all([
-        fetchProducts("all"),
-        fetchCustomers(companyId as "asian" | "avighna" | "ganesh" | "atharva" | "all"),
-      ]);
-      setProductsList(products);
-      setCustomersList(customers);
-      const companyProducts = products.filter(
-        (product) => product.company_id === companyId || product.company_id === "all",
-      );
-      let extracted = await readCustomerPoFromFile({
-        file,
-        actorRole: currentUser?.role,
-        companyId,
-        products: companyProducts,
-        customers,
-      });
-      const matchedCustomer = customers.find((customer) => customer.id === extracted.customerId);
-      if (matchedCustomer) {
-        const noteValue = (label: string) =>
-          matchedCustomer.notes?.split("·").map((part) => part.trim())
-            .find((part) => part.toLowerCase().startsWith(`${label.toLowerCase()}:`))
-            ?.slice(label.length + 1).trim() || "";
-        extracted = {
-          ...extracted,
-          customerName: matchedCustomer.name,
-          phone: extracted.phone || matchedCustomer.phone || "",
-          email: extracted.email || matchedCustomer.email || "",
-          address: extracted.address || matchedCustomer.address || "",
-          gstin: extracted.gstin || noteValue("GSTIN"),
-          cin: extracted.cin || noteValue("CIN"),
-          website: extracted.website || noteValue("Web"),
-        };
-      }
-      setPoOcrDetails(extracted);
-
-      if (extracted.customerName) setCustomerName(extracted.customerName);
-      if (extracted.address) setDeliveryAddress(extracted.address);
-      if (extracted.quantity) setQuantity(extracted.quantity);
-      if (extracted.rate) setUnitPrice(extracted.rate);
-      if (extracted.productName) setProductName(extracted.productName);
-
-      const matchedProduct = companyProducts.find((product) =>
-        extracted.productId
-          ? product.id === extracted.productId
-          : product.name.trim().toLowerCase() === extracted.productName.trim().toLowerCase(),
-      );
-      setSelectedProduct(matchedProduct || null);
-      if (matchedProduct) {
-        setProductName(matchedProduct.name);
-        const extractedUnit = extracted.unit?.trim();
-        const presetUnit = PRESET_UNITS.find(
-          (candidate) => candidate.value.toLowerCase() === extractedUnit?.toLowerCase(),
-        );
-        if (presetUnit) {
-          setIsCustomUnit(false);
-          setUnit(presetUnit.value);
-        } else if (extractedUnit) {
-          setIsCustomUnit(true);
-          setCustomUnit(extractedUnit);
-          setUnit(extractedUnit);
-        } else {
-          setIsCustomUnit(false);
-          setUnit(matchedProduct.unit);
-        }
-      }
-
-      const net = Number((extracted.lineAmount || extracted.poNetAmount || "").replace(/[^\d.]/g, ""));
-      const gst = Number((extracted.poGstAmount || "").replace(/[^\d.]/g, ""));
-      if (net > 0 && gst > 0) setGstRate(String(Math.round((gst / net) * 10000) / 100));
-      const poDetails = [
-        extracted.poNumber && `Customer PO: ${extracted.poNumber}`,
-        extracted.poDate && `PO date: ${extracted.poDate}`,
-        extracted.poValidity && `PO validity: ${extracted.poValidity}`,
-        extracted.poGstBreakdown,
-      ].filter(Boolean).join(" · ");
-      if (poDetails) setNotes(poDetails);
-      if (extracted.warning) setPoOcrWarning(extracted.warning);
-      if (!matchedProduct && extracted.productName) {
-        setPoOcrWarning((current) => [current, `No matching inventory item found for “${extracted.productName}”. Select the catalog item before saving.`].filter(Boolean).join(" "));
-      }
-      toast.success("PO details extracted", {
-        description: "Review the filled fields and correct anything the document did not contain.",
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Could not read this document.";
-      setPoOcrWarning(message);
-      toast.error("PO OCR failed", { description: message });
-    } finally {
-      setPoOcrBusy(false);
-    }
-  };
-
-  const applyReviewedCustomerPo = async () => {
-    if (!poOcrDetails) return;
-    const extracted = poOcrDetails;
-    const selectedCustomer = customersList.find((customer) => customer.id === extracted.customerId) ||
-      customersList.find((customer) => customer.name.trim().toLowerCase() === extracted.customerName.trim().toLowerCase());
-    if (selectedCustomer?.id) {
-      setPoProfileUpdating(true);
-      try {
-        const profileNotes = (selectedCustomer.notes || "")
-          .split("·")
-          .map((part) => part.trim())
-          .filter((part) => part && !/^(GSTIN|CIN|Web):/i.test(part));
-        if (extracted.gstin) profileNotes.push(`GSTIN: ${extracted.gstin}`);
-        if (extracted.cin) profileNotes.push(`CIN: ${extracted.cin}`);
-        if (extracted.website) profileNotes.push(`Web: ${extracted.website}`);
-
-        const updatedCustomer = await updateCustomer({
-          id: selectedCustomer.id,
-          name: extracted.customerName.trim() || selectedCustomer.name,
-          phone: extracted.phone || selectedCustomer.phone,
-          email: extracted.email || selectedCustomer.email,
-          address: extracted.address || selectedCustomer.address,
-          notes: profileNotes.join(" · "),
-          companyId: selectedCustomer.company_id,
-          userName: currentUser?.name || "Supervisor",
-        });
-        setCustomersList((current) => current.map((customer) => customer.id === updatedCustomer.id ? updatedCustomer : customer));
-        setCustomerName(updatedCustomer.name);
-        toast.success("Customer profile updated", {
-          description: `${updatedCustomer.name} was matched to the PO and the available details were updated.`,
-        });
-      } catch (error) {
-        toast.error("Could not update customer profile", {
-          description: error instanceof Error ? error.message : "Check the customer profile and retry.",
-        });
-        setPoProfileUpdating(false);
-        return;
-      } finally {
-        setPoProfileUpdating(false);
-      }
-    } else {
-      setCustomerName(extracted.customerName);
-    }
-    setDeliveryAddress(extracted.address || selectedCustomer?.address || "");
-    setQuantity(extracted.quantity || "");
-    setUnitPrice(extracted.rate || "");
-    setProductName(extracted.productName || "");
-
-    const productNameKey = extracted.productName.trim().toLowerCase();
-    const productCodeKey = extracted.productCode?.trim().toLowerCase();
-    const matchedProduct = inventoryItems.find(
-      (product) =>
-        product.name.trim().toLowerCase() === productNameKey ||
-        Boolean(productCodeKey && product.code?.trim().toLowerCase() === productCodeKey),
-    ) || inventoryItems.find((product) => product.id === extracted.productId);
-    setSelectedProduct(matchedProduct || null);
-    if (matchedProduct) setProductName(matchedProduct.name);
-    setPoOcrWarning(matchedProduct ? extracted.warning || "" : [
-      extracted.warning,
-      extracted.productName && `No matching inventory item found for “${extracted.productName}”. Select the catalog item before saving.`,
-    ].filter(Boolean).join(" "));
-
-    const poUnit = extracted.unit?.trim() || matchedProduct?.unit || "kg";
-    const presetUnit = PRESET_UNITS.find(
-      (candidate) => candidate.value.toLowerCase() === poUnit.toLowerCase(),
-    );
-    if (presetUnit) {
-      setIsCustomUnit(false);
-      setUnit(presetUnit.value);
-    } else {
-      setIsCustomUnit(true);
-      setCustomUnit(poUnit);
-      setUnit(poUnit);
-    }
-
-    const taxable = parseMoney(extracted.lineAmount || extracted.poNetAmount);
-    const gst = parseMoney(extracted.poGstAmount);
-    if (taxable > 0 && gst > 0) {
-      setGstRate(String(Math.round((gst / taxable) * 10000) / 100));
-    }
-    setNotes([
-      extracted.poNumber && `Customer PO: ${extracted.poNumber}`,
-      extracted.poDate && `PO date: ${extracted.poDate}`,
-      extracted.poValidity && `PO validity: ${extracted.poValidity}`,
-      extracted.poGstBreakdown,
-    ].filter(Boolean).join(" · "));
-    setPoOcrApplied(true);
-  };
 
   const matchingPurchaseOrders = useMemo(() => {
     const productKey = (selectedProduct?.name || productName).trim().toLowerCase();
@@ -1611,10 +1382,6 @@ export function OrderTable({
           setCreateOpen(open);
           if (!open) {
             setSalesOrderMore(false);
-            setPoOcrApplied(false);
-            setPoOcrDetails(null);
-            setPoOcrFileName("");
-            setPoOcrWarning("");
           }
         }}
       >
@@ -1637,10 +1404,6 @@ export function OrderTable({
                   value={companyId}
                   onChange={(event) => {
                     setCompanyId(event.target.value);
-                    setPoOcrApplied(false);
-                    setPoOcrDetails(null);
-                    setPoOcrFileName("");
-                    setPoOcrWarning("");
                     setCustomerName("");
                     setSelectedProduct(null);
                     setProductName("");
@@ -1658,146 +1421,6 @@ export function OrderTable({
                 </select>
               </label>
             )}
-            <section className="rounded-lg border border-primary/25 bg-primary/5 p-3">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <p className="text-xs font-bold text-foreground">Fill from customer PO</p>
-                  <p className="mt-0.5 text-[11px] text-muted-foreground">
-                    Upload a PDF or photo to read customer, item, quantity, rate, PO date, and address.
-                  </p>
-                </div>
-                <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-md border border-border bg-background px-3 text-xs font-semibold shadow-sm hover:bg-muted/50">
-                  {poOcrBusy ? <Loader2 className="size-3.5 animate-spin" /> : <Upload className="size-3.5" />}
-                  {poOcrBusy ? "Reading PO…" : "Upload & extract"}
-                  <input
-                    type="file"
-                    accept="application/pdf,image/*,.pdf"
-                    className="sr-only"
-                    disabled={poOcrBusy}
-                    onChange={(event) => {
-                      const file = event.currentTarget.files?.[0];
-                      if (file) void handleCustomerPoUpload(file);
-                      event.currentTarget.value = "";
-                    }}
-                  />
-                </label>
-              </div>
-              {poOcrFileName && !poOcrBusy && (
-                <p className="mt-2 text-[11px] text-muted-foreground">Read: {poOcrFileName}</p>
-              )}
-              {poOcrWarning && (
-                <p className="mt-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-800 dark:text-amber-300">
-                  {poOcrWarning}
-                </p>
-              )}
-              {poOcrDetails && (
-                <>
-                <label className="mt-3 block text-[11px] font-semibold text-foreground">
-                  Customer profile
-                  <select
-                    className="mt-1 w-full"
-                    value={poOcrDetails.customerId || "NEW"}
-                    onChange={(event) => {
-                      const selected = customersList.find((customer) => customer.id === event.target.value);
-                      setPoOcrDetails((current) => current ? {
-                        ...current,
-                        customerId: selected?.id || "",
-                        customerName: selected?.name || current.customerName,
-                        phone: current.phone || selected?.phone || "",
-                        email: current.email || selected?.email || "",
-                        address: current.address || selected?.address || "",
-                      } : current);
-                    }}
-                  >
-                    <option value="NEW">No existing profile selected</option>
-                    {customersList.map((customer) => (
-                      <option key={customer.id || customer.name} value={customer.id || "NEW"}>
-                        {customer.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <dl className="mt-3 grid grid-cols-1 gap-2 border-t border-primary/15 pt-3 text-[11px] sm:grid-cols-2">
-                  {[
-                    ["Customer", poOcrDetails.customerName],
-                    ["PO number", poOcrDetails.poNumber],
-                    ["PO date", poOcrDetails.poDate],
-                    ["PO validity", poOcrDetails.poValidity],
-                    ["Product", poOcrDetails.productName],
-                    ["Product code", poOcrDetails.productCode],
-                    ["Quantity", poOcrDetails.quantity],
-                    ["Unit", poOcrDetails.unit],
-                    ["Rate", poOcrDetails.rate ? `₹${poOcrDetails.rate}` : ""],
-                    ["Taxable value", poOcrDetails.lineAmount ? `₹${poOcrDetails.lineAmount}` : ""],
-                    ["Total value", poTotalAmount ? `₹${poTotalAmount}` : ""],
-                    ["GST amount", poOcrDetails.poGstAmount ? `₹${poOcrDetails.poGstAmount}` : ""],
-                    ["GST split", poOcrDetails.poGstBreakdown],
-                    ["GSTIN", poOcrDetails.gstin],
-                    ["Email", poOcrDetails.email],
-                    ["Phone", poOcrDetails.phone],
-                    ["Website", poOcrDetails.website],
-                    ["CIN", poOcrDetails.cin],
-                    ["Address", poOcrDetails.address],
-                  ].filter(([, value]) => Boolean(value)).map(([label, value]) => {
-                    const fieldKey = editablePoFieldKeys[label];
-                    const fieldValue = label === "Total value" ? poTotalAmount : String(value ?? "");
-                    const isPrimary = [
-                      "Product",
-                      "Quantity",
-                      "Rate",
-                      "Taxable value",
-                      "Total value",
-                      "GST amount",
-                    ].includes(label);
-                    const isTotal = label === "Total value";
-                    return (
-                      <div
-                        key={label}
-                        className={`min-w-0 rounded-md border p-2.5 ${
-                          isTotal
-                            ? "border-primary/40 bg-primary/10 sm:col-span-2"
-                            : isPrimary
-                              ? "border-emerald-600/25 bg-emerald-500/10"
-                              : "border-border/70 bg-background/70"
-                        } ${label === "Address" ? "sm:col-span-2" : ""}`}
-                      >
-                        <dt className={`text-[10px] font-semibold uppercase tracking-wide ${isPrimary ? "text-emerald-800 dark:text-emerald-300" : "text-muted-foreground"}`}>
-                          {label}
-                        </dt>
-                        <dd className="mt-1 min-w-0">
-                          {label === "Address" ? (
-                            <textarea
-                              rows={3}
-                              value={fieldValue}
-                              onChange={(event) => setPoOcrDetails((current) => current ? { ...current, [fieldKey]: event.target.value } : current)}
-                              className="w-full resize-y rounded border border-input bg-background/80 px-2 py-1.5 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
-                            />
-                          ) : (
-                            <input
-                              value={fieldValue}
-                              onChange={(event) => setPoOcrDetails((current) => current ? { ...current, [fieldKey]: event.target.value } : current)}
-                              className={`w-full min-w-0 rounded border border-input bg-background/80 px-2 py-1.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary ${isPrimary ? "font-bold" : "font-medium"}`}
-                            />
-                          )}
-                        </dd>
-                      </div>
-                    );
-                  })}
-                </dl>
-                {customerPoFirst && !poOcrApplied && (
-                  <Button
-                    type="button"
-                    className="mt-3 w-full"
-                    onClick={applyReviewedCustomerPo}
-                    disabled={poProfileUpdating}
-                  >
-                    {poProfileUpdating ? "Updating customer profile…" : "OK — update profile & fill order form"}
-                  </Button>
-                )}
-                </>
-              )}
-            </section>
-            {(!customerPoFirst || poOcrApplied) && <>
             {(exceedsAvailable || shortageNotice) && (
               <div className="flex items-start gap-2.5 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive">
                 <AlertTriangle className="size-4 shrink-0 mt-0.5" />
@@ -2256,7 +1879,6 @@ export function OrderTable({
                     ? "Save order"
                     : "Submit Order"}
             </Button>
-            </>}
           </form>
         </SheetContent>
       </Sheet>

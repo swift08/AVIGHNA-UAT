@@ -101,15 +101,8 @@ export const ACCESS_FEATURES: AccessFeature[] = [
   {
     id: "logistics",
     name: "Warehouse",
-    description: "Warehouse desk: release orders for delivery with a photo",
-    permissions: [
-      "logistics.view",
-      "logistics.dispatch",
-      "logistics.deliver",
-      "orders.view",
-      "tasks.view",
-      "customers.view",
-    ],
+    description: "Photo-only desk: supplier goods and customer releases",
+    permissions: ["logistics.view", "logistics.dispatch", "logistics.deliver"],
   },
   {
     id: "invoices",
@@ -192,7 +185,7 @@ export function defaultFeaturesForRole(role: RoleType): string[] {
     case "sales":
       return ["leads", "customers", "field_visits", "orders", "collections", "tasks", "inventory"];
     case "logistics":
-      return ["logistics", "tasks"];
+      return ["logistics"];
     case "accounts":
       // Legacy alias — same feature pack as supervisor
       return defaultFeaturesForRole("supervisor");
@@ -226,7 +219,8 @@ export function defaultFeaturesForRole(role: RoleType): string[] {
 export function roleForFeatures(featureIds: string[]): RoleType {
   const features = parseFeatureIds(featureIds);
   if (!features.length) return "custom";
-  if (features.every((id) => id === "logistics" || id === "tasks")) return "logistics";
+  if (features.every((id) => id === "logistics" || id === "tasks") && features.includes("logistics"))
+    return "logistics";
   const salesFeatures = new Set(defaultFeaturesForRole("sales"));
   if (
     features.every((id) => salesFeatures.has(id)) &&
@@ -379,14 +373,7 @@ export const ROLE_PERMISSIONS: Record<RoleType, string[]> = {
     "suppliers.manage",
     "analytics.view",
   ],
-  logistics: [
-    "logistics.view",
-    "logistics.dispatch",
-    "logistics.deliver",
-    "orders.view",
-    "tasks.view",
-    "customers.view",
-  ],
+  logistics: ["logistics.view", "logistics.dispatch", "logistics.deliver"],
   custom: [],
 };
 
@@ -406,9 +393,9 @@ export const PERMISSION_LABELS: Record<string, { name: string; module: string }>
   "invoices.generate": { name: "Generate Invoices", module: "Finance" },
   "payments.record": { name: "Record Payments", module: "Finance" },
   "finance.view_amounts": { name: "View Revenue & Amounts", module: "Finance" },
-  "logistics.view": { name: "View Warehouse Orders", module: "Warehouse" },
-  "logistics.dispatch": { name: "Release Orders for Delivery", module: "Warehouse" },
-  "logistics.deliver": { name: "Confirm Warehouse Releases", module: "Warehouse" },
+  "logistics.view": { name: "View Warehouse Desk", module: "Warehouse" },
+  "logistics.dispatch": { name: "Customer photo release", module: "Warehouse" },
+  "logistics.deliver": { name: "Supplier & customer photo confirm", module: "Warehouse" },
   "leads.view": { name: "View Lead Pipeline", module: "CRM" },
   "leads.manage": { name: "Add & Manage Leads", module: "CRM" },
   "leads.convert": { name: "Convert Leads to Customers", module: "CRM" },

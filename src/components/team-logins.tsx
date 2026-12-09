@@ -485,7 +485,7 @@ export function TeamLogins() {
         <h3 className="text-sm font-bold">Team logins</h3>
         <p className="mt-1 text-xs text-muted-foreground">
           {owner
-            ? "Create Sales, Warehouse Manager, or Supervisor logins, then tweak permissions. Warehouse Manager releases ready orders with a photo."
+            ? "Create Sales, Warehouse Manager, or Supervisor logins, then tweak permissions. Warehouse Manager only photos supplier goods and customer releases."
             : "Propose Sales, Warehouse Manager, or Supervisor. Super Admin must approve before they can sign in."}
         </p>
       </div>
@@ -539,14 +539,14 @@ export function TeamLogins() {
             {assignableRoles.map((r) => (
               <option key={r} value={r}>
                 {ROLE_NAMES[r]}
-                {r === "logistics" ? " — warehouse release photos" : ""}
+                {r === "logistics" ? " — supplier + customer photos only" : ""}
               </option>
             ))}
           </select>
           {role === "logistics" ? (
             <span className="text-[11px] text-muted-foreground">
-              Warehouse Manager sees ready orders, uploads a release photo, and marks Going for
-              delivery. No vehicle or driver assignment.
+              Warehouse Manager only sees supplier goods and customer releases, then takes a photo for
+              each. No amounts, order create, or vehicle assignment.
             </span>
           ) : null}
         </label>
@@ -660,7 +660,7 @@ export function TeamLogins() {
       </div>
 
       <p className="text-[11px] text-muted-foreground">
-        Warehouse Manager opens Warehouse, selects the order, uploads a photo, and marks Going for delivery.
+        Warehouse Manager opens Warehouse, photos supplier goods and customer releases — that is the whole job.
         {isDemoAuthEnabled()
           ? " Demo local logins are enabled in this environment only."
           : " Use Supabase Auth logins created above."}

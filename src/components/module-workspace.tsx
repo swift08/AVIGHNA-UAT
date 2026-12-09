@@ -57,6 +57,7 @@ import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/page-header";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import { SalesCustomerReceivables } from "@/components/sales-customer-receivables";
+import { WarehouseDesk } from "@/components/warehouse-desk";
 import {
   Sheet,
   SheetContent,
@@ -272,10 +273,12 @@ export function ModuleWorkspace({
   module,
   customerId,
   supplierId,
+  warehouseView = "desk",
 }: {
   module: string;
   customerId?: string;
   supplierId?: string;
+  warehouseView?: "desk" | "settings";
 }) {
   const navigate = useNavigate();
   const routerSearch = useRouterState({
@@ -1177,7 +1180,7 @@ export function ModuleWorkspace({
     purchases: "From supplier to stock, without the guesswork.",
     logistics:
       currentUser?.role === "logistics"
-        ? "Release ready orders with a photo — Going for delivery."
+        ? "Photo supplier goods and customer releases — nothing else."
         : isSuperAdmin || isSupervisor
           ? "Warehouse releases and delivery status (Delivered, Partial, Incomplete, Failed)."
           : "Warehouse release and delivery tracking.",
@@ -4100,11 +4103,10 @@ export function ModuleWorkspace({
 
   // Keep this after all hooks — an early return above would change hook order on role switch.
   if (!isModuleAllowed) {
-    if (
-      currentUser?.role === "sales" ||
-      currentUser?.role === "logistics" ||
-      currentUser?.role === "supervisor"
-    ) {
+    if (currentUser?.role === "logistics") {
+      return <Navigate to="/logistics" />;
+    }
+    if (currentUser?.role === "sales" || currentUser?.role === "supervisor") {
       return <Navigate to="/" />;
     }
     return (
@@ -4162,7 +4164,8 @@ export function ModuleWorkspace({
         </div>
       ) : null}
       {!(module === "inventory" && (isSuperAdmin || isSupervisor)) &&
-        !(module === "field-visits" && tab === "Log a visit") && (
+        !(module === "field-visits" && tab === "Log a visit") &&
+        !(module === "logistics" && currentUser?.role === "logistics") && (
         <PageHeader
           eyebrow={
             currentUser?.role === "sales" || currentUser?.role === "logistics"
@@ -4557,30 +4560,6 @@ export function ModuleWorkspace({
         <SuppliersWorkspace supplierId={supplierId} />
       ) : module === "customers" && !customerId && tab === "Orders & Customer POs" ? (
         <div className="space-y-4">
-          <div className="rounded-xl border border-dashed border-primary/40 bg-primary/5 p-4 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p className="text-sm font-bold text-foreground">Customer POs (PDF) &amp; Verbal Orders</p>
-              <p className="text-xs text-muted-foreground mt-0.5">
-                Add a customer&apos;s PO (PDF saved to Documents) or a verbal order. Optional proforma
-                is tracked below; the sales invoice is raised from Accounts.
-              </p>
-            </div>
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-8 text-xs font-bold gap-1.5"
-              onClick={() => {
-                setPoCompanyId(company === "all" ? "" : company);
-                setPoCustomerId("");
-                setCustProductId("");
-                setPoSheetOpen(true);
-              }}
-            >
-              <Upload className="size-3.5" />
-              New Customer PO / Verbal Order
-            </Button>
-          </div>
-
           {dbOrders.some((o) => o.proforma_required) && (
             <section className="panel">
               <div className="panel-head">
@@ -7964,10 +7943,18 @@ export function ModuleWorkspace({
           })()}
         </>
       ) : module === "logistics" ? (
+        currentUser?.role === "logistics" ? (
+          <WarehouseDesk
+            orders={dbOrders}
+            purchaseOrders={dbPOs}
+            deliveries={dbDeliveries}
+            actorName={currentUser?.name || "Warehouse Manager"}
+            onRefresh={reloadData}
+            view={warehouseView}
+          />
+        ) : (
         (() => {
-          const isWarehouse = currentUser?.role === "logistics";
           const canRelease =
-            isWarehouse ||
             isSupervisor ||
             isSuperAdmin ||
             hasPermission("logistics.deliver") ||
@@ -7990,13 +7977,10 @@ export function ModuleWorkspace({
           return (
             <div className="space-y-5">
               <div className="min-w-0">
-                <h2 className="text-lg font-bold text-foreground">
-                  {isWarehouse ? "Warehouse desk" : "Warehouse & fulfillment"}
-                </h2>
+                <h2 className="text-lg font-bold text-foreground">Warehouse & fulfillment</h2>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  {isWarehouse
-                    ? "Open an order, upload a release photo, and mark it Going for delivery. No vehicle or driver assignment."
-                    : "Review warehouse releases. Update delivery as Delivered, Partial, Incomplete, or Failed."}
+                  Review warehouse releases. Update delivery as Delivered, Partial, Incomplete, or
+                  Failed.
                 </p>
               </div>
 
@@ -8086,7 +8070,7 @@ export function ModuleWorkspace({
                           </Button>
                         ) : null}
 
-                        {(canSupervisorUpdate || isWarehouse) &&
+                        {canSupervisorUpdate &&
                         activeDelivery?.status === "Out for delivery" ? (
                           <Button
                             size="sm"
@@ -8138,6 +8122,7 @@ export function ModuleWorkspace({
             </div>
           );
         })()
+        )
 ) : module === "field-visits" ? (
         <div
           className={
@@ -11836,16 +11821,22 @@ export function ModuleWorkspace({
         </section>
       )}
 
-      {/* FIELD VISIT FULL DETAIL */}
+      {/* FIELD VISIT FULL DETAIL — centered popup (not side drawer) */}
       <Sheet
         open={!!selectedVisitDetail}
         onOpenChange={(open) => {
           if (!open) setSelectedVisitDetail(null);
         }}
       >
-        <SheetContent className="w-full sm:max-w-md overflow-y-auto">
-          <SheetHeader>
-            <SheetTitle>{selectedVisitDetail?.customer_name || "Field visit"}</SheetTitle>
+        <SheetContent
+          side="center"
+          dismissOnOutside
+          className="visit-detail-popup overflow-y-auto p-4 sm:p-5"
+        >
+          <SheetHeader className="text-left pr-8">
+            <SheetTitle className="text-base leading-snug">
+              {selectedVisitDetail?.customer_name || "Field visit"}
+            </SheetTitle>
             <SheetDescription>
               Full visit record
               {selectedVisitDetail
@@ -11854,7 +11845,7 @@ export function ModuleWorkspace({
             </SheetDescription>
           </SheetHeader>
           {selectedVisitDetail && (
-            <div className="mt-6 space-y-4">
+            <div className="mt-4 space-y-3">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider bg-muted/60 px-2 py-0.5 rounded-md text-muted-foreground">
                   <Building2 className="size-3 text-primary" />

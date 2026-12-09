@@ -184,6 +184,34 @@ export function patchPurchaseOrderDocumentMeta(poId: string, meta: PoInvoiceDocM
   return map[poId];
 }
 
+/** Warehouse Manager: dock photo proof for inbound receive (local proof store). */
+export function saveWarehouseInboundPhoto(poId: string, dataUrl: string) {
+  if (!dataUrl?.startsWith("data:image/")) {
+    throw new Error("Inbound proof must be a camera photo.");
+  }
+  const map = readAll();
+  const prev = map[poId];
+  map[poId] = {
+    name: prev?.name || `Warehouse_Inbound_${poId}.jpg`,
+    dataUrl,
+    uploadedAt: new Date().toISOString(),
+    itemName: prev?.itemName,
+    documentType: prev?.documentType || "supplier_invoice",
+    mimeType: dataUrl.startsWith("data:image/png")
+      ? "image/png"
+      : dataUrl.startsWith("data:image/webp")
+        ? "image/webp"
+        : "image/jpeg",
+    invoiceNumber: prev?.invoiceNumber,
+    ewayBillNumber: prev?.ewayBillNumber,
+    invoiceDate: prev?.invoiceDate,
+    batchNumber: prev?.batchNumber,
+    invoiceAmount: prev?.invoiceAmount,
+  };
+  writeAll(map);
+  return map[poId];
+}
+
 export function openPurchaseOrderDocument(poId: string) {
   const doc = getPurchaseOrderDocument(poId);
   if (!doc) return false;

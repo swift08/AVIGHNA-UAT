@@ -2319,14 +2319,112 @@ html.driver-mobile .orders-sales-page,
 .field-role .orders-sales-page {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 html.driver-mobile .sales-receivables,
 .field-role .sales-receivables {
-  gap: 8px;
+  gap: 10px;
 }
 html.driver-mobile .content.page-chrome {
   padding-top: 10px;
+}
+
+/* Field mobile: consistent padding so filters/toolbars/lists aren't flush */
+html.driver-mobile .content,
+.field-role .content {
+  padding-left: 14px;
+  padding-right: 14px;
+}
+html.driver-mobile .content .field-control-lane,
+.field-role .content .field-control-lane {
+  gap: 8px;
+}
+html.driver-mobile .content .field-control-chips,
+.field-role .content .field-control-chips {
+  padding: 4px 0 6px;
+  gap: 8px;
+}
+html.driver-mobile .field-orders-toolbar,
+.field-role .field-orders-toolbar {
+  padding: 2px 0 4px;
+}
+html.driver-mobile .panel > .field-control-lane,
+html.driver-mobile .panel > .field-orders-toolbar,
+html.driver-mobile .panel > .accounts-invoice-filters,
+.field-role .panel > .field-control-lane,
+.field-role .panel > .field-orders-toolbar,
+.field-role .panel > .accounts-invoice-filters {
+  padding-left: 12px;
+  padding-right: 12px;
+}
+html.driver-mobile .panel > .accounts-invoice-filters,
+.field-role .panel > .accounts-invoice-filters {
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+html.driver-mobile .panel > p,
+.field-role .panel > p {
+  padding: 16px 14px;
+  margin: 0;
+}
+html.driver-mobile .panel .orders-directory-cards,
+.field-role .panel .orders-directory-cards {
+  padding: 12px;
+}
+html.driver-mobile .sales-visits-compact,
+.field-role .sales-visits-compact {
+  gap: 12px;
+}
+html.driver-mobile .sales-visit-row,
+.field-role .sales-visit-row {
+  padding: 12px 14px;
+}
+html.driver-mobile .inventory-page-sales .inventory-toolbar,
+.field-role .inventory-page-sales .inventory-toolbar {
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 0;
+}
+html.driver-mobile .inventory-page-sales .field-control-lane,
+.field-role .inventory-page-sales .field-control-lane {
+  padding: 2px 0;
+}
+html.driver-mobile .task-row,
+.field-role .task-row {
+  padding: 14px 14px;
+}
+html.driver-mobile .module-item,
+.field-role .module-item {
+  padding: 14px;
+}
+html.driver-mobile .sd-ref-panel,
+.field-role .sd-ref-panel {
+  padding: 14px;
+}
+html.driver-mobile .sd-ref-actions,
+.field-role .sd-ref-actions {
+  gap: 10px;
+  padding: 0;
+}
+html.driver-mobile .customer-card,
+.field-role .customer-card {
+  padding: 14px 12px;
+}
+html.driver-mobile .lead-card,
+.field-role .lead-card {
+  padding: 14px 12px;
+}
+html.driver-mobile .inventory-card,
+.field-role .inventory-card {
+  padding: 14px 12px;
+}
+html.driver-mobile .kpi,
+.field-role .kpi {
+  padding: 14px 12px;
+}
+html.driver-mobile .visit-detail-popup,
+.field-role .visit-detail-popup {
+  padding: 16px 14px !important;
 }
 /* Same border token on every field surface */
 html.driver-mobile .panel,
@@ -2688,6 +2786,17 @@ html.driver-mobile [role="dialog"].right-0 {
   max-width: min(430px, 100vw) !important;
   right: max(0px, calc(50vw - 215px)) !important;
   left: auto !important;
+}
+html.driver-mobile [role="dialog"].visit-detail-popup,
+.field-role [role="dialog"].visit-detail-popup {
+  width: min(calc(var(--phone-shell-width, 430px) - 24px), 26rem) !important;
+  max-width: min(calc(var(--phone-shell-width, 430px) - 24px), 26rem) !important;
+  left: 50% !important;
+  right: auto !important;
+  top: 50% !important;
+  transform: translate(-50%, -50%) !important;
+  max-height: min(80dvh, 36rem) !important;
+  border-radius: 16px !important;
 }
 
 /* Native Android field app: full-bleed phone UI (not a centered web preview). */
@@ -3061,7 +3170,7 @@ html.driver-mobile .sales-visits-compact .sd-ref-kpi-label {
   max-width: 100%;
   min-width: 0;
   box-sizing: border-box;
-  padding: 10px 12px;
+  padding: 12px 14px;
   text-align: left;
   background: transparent;
   border: 0;
@@ -3200,10 +3309,225 @@ html.driver-mobile .field-visit-rail-card {
   color: var(--muted-foreground);
   overflow-wrap: anywhere;
 }
-.orders-sales-page {
+.warehouse-desk {
+  --wh-scale: 1.18;
+  display: flex;
+  flex-direction: column;
+  gap: calc(16px * var(--wh-scale));
+  padding: 4px 0 8px;
+  box-sizing: border-box;
+}
+.warehouse-desk-head {
+  min-width: 0;
+}
+.warehouse-desk-heading {
+  margin: 0;
+  font-size: calc(1.5rem * var(--wh-scale));
+  font-weight: 800;
+  line-height: 1.2;
+  color: var(--foreground);
+}
+.warehouse-desk-help {
+  margin: 6px 0 0;
+  font-size: calc(1rem * var(--wh-scale));
+  line-height: 1.35;
+  color: var(--muted-foreground);
+}
+.warehouse-desk-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.warehouse-desk-tab {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: calc(56px * var(--wh-scale));
+  padding: 12px 14px;
+  border: 2px solid var(--border);
+  border-radius: 14px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: calc(1.125rem * var(--wh-scale));
+  font-weight: 750;
+  cursor: pointer;
+}
+.warehouse-desk-tab.is-active {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 12%, var(--card));
+  color: var(--foreground);
+}
+.warehouse-desk-tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: calc(1.75rem * var(--wh-scale));
+  height: calc(1.75rem * var(--wh-scale));
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  font-size: calc(0.95rem * var(--wh-scale));
+  font-weight: 800;
+}
+.warehouse-desk-tab.is-active .warehouse-desk-tab-count {
+  background: color-mix(in srgb, var(--primary) 22%, transparent);
+}
+.warehouse-desk-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.warehouse-desk-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  border: 2px solid var(--border);
+  border-radius: 16px;
+  background: var(--card);
+  box-sizing: border-box;
+  min-width: 0;
+}
+.warehouse-desk-card-body {
+  min-width: 0;
+}
+.warehouse-desk-company {
+  margin: 0;
+  font-size: calc(0.85rem * var(--wh-scale));
+  font-weight: 700;
+  color: var(--muted-foreground);
+}
+.warehouse-desk-title {
+  margin: 4px 0 0;
+  font-size: calc(1.25rem * var(--wh-scale));
+  font-weight: 800;
+  color: var(--foreground);
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.warehouse-desk-meta {
+  margin: 6px 0 0;
+  font-size: calc(1rem * var(--wh-scale));
+  line-height: 1.35;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+.warehouse-desk-photo-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  min-height: calc(58px * var(--wh-scale));
+  padding: 14px 16px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: calc(1.2rem * var(--wh-scale));
+  font-weight: 800;
+  cursor: pointer;
+}
+.warehouse-desk-photo-btn:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+.warehouse-desk-photo-btn:not(:disabled):active {
+  transform: scale(0.99);
+}
+.warehouse-desk-photo-icon {
+  width: calc(1.35rem * var(--wh-scale));
+  height: calc(1.35rem * var(--wh-scale));
+  flex-shrink: 0;
+}
+.warehouse-desk-empty {
+  padding: 36px 18px;
+  text-align: center;
+  border: 2px dashed var(--border);
+  border-radius: 16px;
+  background: var(--card);
+}
+.warehouse-desk-empty-icon {
+  width: 2.25rem;
+  height: 2.25rem;
+  margin: 0 auto 10px;
+  color: color-mix(in srgb, var(--muted-foreground) 55%, transparent);
+}
+.warehouse-desk-empty-title {
+  margin: 0;
+  font-size: calc(1.15rem * var(--wh-scale));
+  font-weight: 800;
+  color: var(--foreground);
+}
+.warehouse-desk-empty-text {
+  margin: 6px 0 0;
+  font-size: calc(1rem * var(--wh-scale));
+  color: var(--muted-foreground);
+}
+.warehouse-settings-block {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  padding: 16px;
+  border: 2px solid var(--border);
+  border-radius: 16px;
+  background: var(--card);
+}
+.warehouse-settings-label {
+  margin: 0;
+  font-size: calc(1.1rem * var(--wh-scale));
+  font-weight: 800;
+  color: var(--foreground);
+}
+.warehouse-settings-options {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.warehouse-settings-option {
+  min-height: calc(54px * var(--wh-scale));
+  padding: 12px 14px;
+  border: 2px solid var(--border);
+  border-radius: 14px;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: calc(1.1rem * var(--wh-scale));
+  font-weight: 750;
+  text-align: left;
+  cursor: pointer;
+}
+.warehouse-settings-option.is-active {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 12%, var(--card));
+}
+.warehouse-settings-back {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: calc(54px * var(--wh-scale));
+  padding: 12px 16px;
+  border-radius: 14px;
+  border: 2px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: calc(1.05rem * var(--wh-scale));
+  font-weight: 750;
+  text-decoration: none;
+}
+.orders-sales-page {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 0;
+  box-sizing: border-box;
+}
+.panel > .orders-sales-page,
+.panel .orders-sales-page {
+  padding: 12px;
+}
+.orders-sales-page .field-control-chips {
+  padding: 4px 0 6px;
 }
 .orders-sales-list {
   display: grid;

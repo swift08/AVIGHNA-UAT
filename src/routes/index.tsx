@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, Navigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ArrowDownLeft,
@@ -294,27 +294,27 @@ function Overview() {
     [dbLeads],
   );
 
+  if (isLogistics) {
+    return <Navigate to="/logistics" replace />;
+  }
+
   const deskRole =
     isSales
       ? ("sales" as const)
-      : isLogistics
-        ? ("logistics" as const)
-        : isSupervisor
-          ? ("supervisor" as const)
-          : isSuperAdmin
-            ? ("super_admin" as const)
-            : null;
+      : isSupervisor
+        ? ("supervisor" as const)
+        : isSuperAdmin
+          ? ("super_admin" as const)
+          : null;
 
   if (deskRole) {
     const firstName = currentUser
       ? currentUser.name.split(" ")[0]
       : deskRole === "sales"
         ? "Sales"
-        : deskRole === "logistics"
-          ? "Logistics"
-          : deskRole === "super_admin"
-            ? "Admin"
-            : "Supervisor";
+        : deskRole === "super_admin"
+          ? "Admin"
+          : "Supervisor";
     return (
       <SupervisorDesk
         deskRole={deskRole}

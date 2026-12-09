@@ -2735,6 +2735,12 @@ export async function receivePurchaseGoods(
   /** Stock was received, but the batch record could not be saved. */
   batchError?: string;
 }> {
+  await requireAnyPermission([
+    "purchases.receive",
+    "logistics.deliver",
+    "logistics.dispatch",
+    "admin.manage",
+  ]);
   const { data: existing, error: fetchError } = await supabase
     .from("purchase_orders")
     .select("*")

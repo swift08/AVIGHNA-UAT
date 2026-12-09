@@ -73,7 +73,7 @@ const DESK_META: Record<
   },
   logistics: {
     eyebrow: "Warehouse desk",
-    subtitle: "Release orders with a photo — Going for delivery.",
+    subtitle: "Photo supplier goods and customer releases — nothing else.",
     tasksTo: "/logistics",
   },
 };
@@ -273,8 +273,8 @@ export function SupervisorDesk({
         badge: "Medium",
         title: "Inbound stock expected",
         value: `${inboundCount} receipt${inboundCount === 1 ? "" : "s"}`,
-        action: "Receive",
-        to: "/purchases",
+        action: "Photo",
+        to: "/logistics",
         Icon: ArrowDownLeft,
       });
     }

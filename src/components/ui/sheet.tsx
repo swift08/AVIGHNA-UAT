@@ -41,6 +41,8 @@ const sheetVariants = cva(
         left: "inset-y-0 left-0 h-full w-full sm:max-w-md md:max-w-lg border-r data-[state=closed]:slide-out-to-left data-[state=open]:slide-in-from-left",
         right:
           "inset-y-0 right-0 h-full w-full sm:max-w-md md:max-w-lg border-l data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right",
+        center:
+          "left-1/2 top-1/2 w-[min(calc(100%-1.5rem),26rem)] max-h-[min(85dvh,40rem)] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-border shadow-xl data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95",
       },
     },
     defaultVariants: {
@@ -55,6 +57,8 @@ interface SheetContentProps
     VariantProps<typeof sheetVariants> {
   /** When false, hides the default top-right X (use when the sheet has its own Back). */
   showClose?: boolean;
+  /** When true, clicking the overlay closes the sheet (used for centered popups). */
+  dismissOnOutside?: boolean;
 }
 
 const SheetContent = React.forwardRef<
@@ -67,6 +71,7 @@ const SheetContent = React.forwardRef<
       className,
       children,
       showClose = true,
+      dismissOnOutside = false,
       onPointerDownOutside,
       onInteractOutside,
       ...props
@@ -80,11 +85,11 @@ const SheetContent = React.forwardRef<
         className={cn(sheetVariants({ side }), className)}
         onPointerDownOutside={(e) => {
           onPointerDownOutside?.(e);
-          e.preventDefault();
+          if (!dismissOnOutside) e.preventDefault();
         }}
         onInteractOutside={(e) => {
           onInteractOutside?.(e);
-          e.preventDefault();
+          if (!dismissOnOutside) e.preventDefault();
         }}
         {...props}
       >

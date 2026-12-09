@@ -1,6 +1,15 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { ModuleWorkspace } from "@/components/module-workspace";
+
+type LogisticsSearch = {
+  view?: "settings";
+};
+
 export const Route = createFileRoute("/logistics")({
+  validateSearch: (search: Record<string, unknown>): LogisticsSearch => {
+    if (search["view"] === "settings") return { view: "settings" };
+    return {};
+  },
   head: () => ({
     meta: [
       { title: "Logistics — Avighna One" },
@@ -17,5 +26,15 @@ export const Route = createFileRoute("/logistics")({
       { name: "twitter:card", content: "summary_large_image" },
     ],
   }),
-  component: () => <ModuleWorkspace module="logistics" />,
+  component: LogisticsPage,
 });
+
+function LogisticsPage() {
+  const { view } = Route.useSearch();
+  return (
+    <ModuleWorkspace
+      module="logistics"
+      warehouseView={view === "settings" ? "settings" : "desk"}
+    />
+  );
+}
