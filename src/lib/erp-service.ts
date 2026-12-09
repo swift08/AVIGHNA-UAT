@@ -290,6 +290,15 @@ export interface DBInvoice {
   due_date: string;
   status: "Generated" | "Partially Paid" | "Paid" | "Overdue";
   created_at?: string | undefined;
+  place_of_supply?: "Intra-state" | "Inter-state" | string | undefined;
+  taxable_value?: number | undefined;
+  cgst?: number | undefined;
+  sgst?: number | undefined;
+  igst?: number | undefined;
+  eway_bill_required?: boolean | undefined;
+  eway_bill_no?: string | null | undefined;
+  /** Tally-style e-way payload from raise-invoice capture. */
+  eway_details?: Record<string, unknown> | null | undefined;
 }
 
 export interface DBDelivery {
@@ -1163,6 +1172,7 @@ export async function generateInvoice(
     notes?: string;
     placeOfSupply?: "Intra-state" | "Inter-state";
     ewayBillNo?: string;
+    ewayDetails?: Record<string, unknown>;
     batchId?: string;
   },
 ) {
@@ -1246,7 +1256,7 @@ export async function generateInvoice(
   }
   const finalDueDate = customDetails?.dueDate?.trim() || invoiceDueDate(creditDays);
 
-  const { error } = await supabase.from("invoices").insert({
+  const invoiceRow = {
     id: invoiceId,
     company_id: order.company_id,
     order_id: order.id,
@@ -1265,7 +1275,14 @@ export async function generateInvoice(
     igst,
     eway_bill_required: ewayRequired,
     eway_bill_no: customDetails?.ewayBillNo?.trim() || null,
-  });
+    eway_details: customDetails?.ewayDetails || null,
+  };
+  let { error } = await supabase.from("invoices").insert(invoiceRow);
+  // Older DBs may not have eway_details yet — still save the e-way number.
+  if (error && /eway_details/i.test(error.message || "")) {
+    const { eway_details: _omit, ...withoutDetails } = invoiceRow;
+    ({ error } = await supabase.from("invoices").insert(withoutDetails));
+  }
 
   if (error) throw error;
 

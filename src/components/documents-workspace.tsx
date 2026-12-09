@@ -34,6 +34,7 @@ import {
 import {
   buildTallyImportXml,
   buildTallyMastersImportXml,
+  tallyGstDutyLedgers,
   type TallyExportKind,
   type TallyLedgerMaster,
   type TallyStockItemMaster,
@@ -92,8 +93,8 @@ export function DocumentsWorkspace({ tallyExportPage = false }: { tallyExportPag
     receivables: true,
     payables: true,
   });
-  const [salesLedger, setSalesLedger] = useState("Sales");
-  const [purchaseLedger, setPurchaseLedger] = useState("Purchase");
+  const [salesLedger, setSalesLedger] = useState("IGST Sales @ 18%");
+  const [purchaseLedger, setPurchaseLedger] = useState("IGST Purchase @ 18%");
   const [cashLedger, setCashLedger] = useState("Cash");
   const [bankLedger, setBankLedger] = useState("Bank");
 
@@ -251,10 +252,12 @@ export function DocumentsWorkspace({ tallyExportPage = false }: { tallyExportPag
         dateFrom: exportFromDate || undefined,
         dateTo: exportToDate || undefined,
         selected: exportSelection,
-        salesLedger: salesLedger.trim() || "Sales",
-        purchaseLedger: purchaseLedger.trim() || "Purchase",
+        salesLedger: salesLedger.trim() || "IGST Sales @ 18%",
+        purchaseLedger: purchaseLedger.trim() || "IGST Purchase @ 18%",
         cashLedger: cashLedger.trim() || "Cash",
         bankLedger: bankLedger.trim() || "Bank",
+        gstRatePercent: 18,
+        gstMode: "igst",
         purchaseOrders,
         customerOrders,
         invoices,
@@ -304,10 +307,16 @@ export function DocumentsWorkspace({ tallyExportPage = false }: { tallyExportPag
           for (const name of suppliers) ledgers.push({ name, parent: "Sundry Creditors" });
         }
         if (exportSelection.customerOrders || exportSelection.receivables) {
-          ledgers.push({ name: salesLedger.trim() || "Sales", parent: "Sales Accounts" });
+          ledgers.push({ name: salesLedger.trim() || "IGST Sales @ 18%", parent: "Sales Accounts" });
         }
         if (exportSelection.purchaseOrders || exportSelection.payables) {
-          ledgers.push({ name: purchaseLedger.trim() || "Purchase", parent: "Purchase Accounts" });
+          ledgers.push({
+            name: purchaseLedger.trim() || "IGST Purchase @ 18%",
+            parent: "Purchase Accounts",
+          });
+        }
+        if (exportSelection.receivables || exportSelection.payables) {
+          ledgers.push(...tallyGstDutyLedgers({ gstMode: "igst", gstRatePercent: 18 }));
         }
         if (exportSelection.customerOrders || exportSelection.purchaseOrders) {
           if (exportSelection.customerOrders) {
@@ -419,7 +428,7 @@ export function DocumentsWorkspace({ tallyExportPage = false }: { tallyExportPag
         <span>
           <span className="block text-xs font-semibold">Export demo transactions only</span>
           <span className="mt-0.5 block text-[11px] text-muted-foreground">
-            Downloads a Masters XML and a Transactions XML for 6 Asian Apex sample vouchers dated 31 Dec 2026, which is accepted in TallyPrime Educational mode. Import Masters first, then Transactions. Saved company transactions are not included; samples are never saved as business records.
+            Downloads Masters + Transactions XML in Asian Apex TallyPrime format (same Import Data layout as Payment_119 / Receipt_185 / AAC_S* / Purchase_* exports). Sample set is dated 31 Dec 2026 for Educational mode. Set company name exactly (e.g. Test or M/s Asian Apex & Company(2021-22)). Import Masters first, then Transactions.
           </span>
         </span>
       </label>

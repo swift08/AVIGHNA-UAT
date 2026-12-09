@@ -97,6 +97,8 @@ import {
   takeLivePhoto,
 } from "@/lib/live-capture";
 import { buildSalesInvoiceHtml, suggestSalesInvoiceNumber } from "@/lib/sales-invoice";
+import { EwayBillCapture } from "@/components/eway-bill-capture";
+import { emptyEwayBillDetails, normalizeEwayBillNumber } from "@/lib/eway-bill";
 import {
   buildPurchaseOrderHtml,
   encodePoNotes,
@@ -950,7 +952,7 @@ export function ModuleWorkspace({
   );
   const [raiseBatchOptions, setRaiseBatchOptions] = useState<DBBatchOption[]>([]);
   const [raiseBatchId, setRaiseBatchId] = useState("");
-  const [raiseEwayNo, setRaiseEwayNo] = useState("");
+  const [raiseEwayDetails, setRaiseEwayDetails] = useState(() => emptyEwayBillDetails());
 
   // Customers → Orders & Customer POs
   const [poSheetOpen, setPoSheetOpen] = useState(false);
@@ -3996,7 +3998,12 @@ export function ModuleWorkspace({
     setCustomDueDate(due.toISOString().split("T")[0] || "");
     setCustomBillNotes("Sales tax invoice for logistics delivery copy");
     setRaisePlaceOfSupply("Intra-state");
-    setRaiseEwayNo("");
+    setRaiseEwayDetails(
+      emptyEwayBillDetails({
+        vehicleNumber: o.assigned_vehicle || "",
+        consigneePlace: o.delivery_address || "",
+      }),
+    );
     setRaiseBatchId("");
     setRaiseBatchOptions([]);
     setRaiseInvoiceModal(true);
@@ -4017,22 +4024,45 @@ export function ModuleWorkspace({
       toast.error("Pick a batch", { description: "Select the batch this sale is dispatched from." });
       return;
     }
-    const orderTotal = Number(selectedOrderForInvoice.total_amount) || 0;
-    if (orderTotal > 50000 && !raiseEwayNo.trim()) {
-      toast.error("E-way bill number required", {
-        description: "Bills above ₹50,000 need an e-way bill number.",
+    if (raiseEwayDetails.needed === null) {
+      toast.error("e-Way Bill required?", {
+        description: "Choose Yes or No for e-Way Bill before raising the invoice.",
       });
       return;
     }
+    const ewayNo = normalizeEwayBillNumber(raiseEwayDetails.billNumber);
+    if (raiseEwayDetails.needed === true) {
+      if (!raiseEwayDetails.ackNo?.trim() || !raiseEwayDetails.ackDate?.trim()) {
+        toast.error("Connect for e-Invoice acknowledgment", {
+          description: "Enter portal company ID/password and click Connect & get AckNo / AckDt.",
+        });
+        return;
+      }
+    }
     setRaisingInvoice(true);
     try {
+      const ewayPayload =
+        raiseEwayDetails.needed === true
+          ? {
+              ...raiseEwayDetails,
+              billNumber: ewayNo,
+              ackNo: raiseEwayDetails.ackNo || ewayNo,
+            }
+          : { needed: false };
       await generateInvoice(selectedOrderForInvoice, currentUser?.name || "Suresh Rao (Accounts)", {
         invoiceId: customInvoiceNumber,
         dueDate: customDueDate,
         notes: customBillNotes,
         placeOfSupply: raisePlaceOfSupply,
         ...(raiseBatchId ? { batchId: raiseBatchId } : {}),
-        ...(raiseEwayNo.trim() ? { ewayBillNo: raiseEwayNo.trim() } : {}),
+        ...(raiseEwayDetails.needed === true
+          ? {
+              ewayBillNo: ewayNo,
+              ewayDetails: ewayPayload,
+            }
+          : {
+              ewayDetails: ewayPayload,
+            }),
       });
       setRaiseInvoiceModal(false);
       setSelectedOrderForInvoice(null);
@@ -13323,14 +13353,15 @@ export function ModuleWorkspace({
 
       {/* ENTER BILL DETAILS & RAISE INVOICE SHEET */}
       <Sheet open={raiseInvoiceModal} onOpenChange={setRaiseInvoiceModal}>
-        <SheetContent className="w-full sm:max-w-md overflow-y-auto">
+        <SheetContent className="w-full sm:max-w-lg overflow-y-auto">
           <SheetHeader>
             <SheetTitle className="flex items-center gap-2">
               <FileCheck2 className="size-5 text-primary" />
               Enter Bill Details
             </SheetTitle>
             <SheetDescription>
-              Raise commercial tax invoice for Order #{selectedOrderForInvoice?.id}
+              Raise commercial tax invoice for Order #{selectedOrderForInvoice?.id}. Capture e-Way
+              Bill details like Tally (scan or type) before confirming.
             </SheetDescription>
           </SheetHeader>
 
@@ -13451,24 +13482,47 @@ export function ModuleWorkspace({
                       <span>{money(gst)}</span>
                     </div>
                   )}
-                  {total > 50000 ? (
-                    <label className="drawer-field pt-2">
-                      E-way bill number <span className="text-destructive">*</span> (bill above ₹50,000)
-                      <input
-                        required
-                        value={raiseEwayNo}
-                        onChange={(e) => setRaiseEwayNo(e.target.value)}
-                        placeholder="Enter e-way bill number"
-                      />
-                    </label>
-                  ) : (
-                    <p className="pt-1 text-muted-foreground">
-                      No e-way bill needed (bill is ₹50,000 or less).
-                    </p>
-                  )}
                 </div>
               );
             })()}
+
+            <EwayBillCapture
+              value={raiseEwayDetails}
+              onChange={setRaiseEwayDetails}
+              orderTotal={Number(selectedOrderForInvoice?.total_amount) || 0}
+              defaultGstin={
+                companies.find((c) => c.id === selectedOrderForInvoice?.company_id)?.gstin || ""
+              }
+              invoiceId={customInvoiceNumber}
+              invoiceDate={new Date().toISOString().slice(0, 10)}
+              orderId={selectedOrderForInvoice?.id || ""}
+              companyId={selectedOrderForInvoice?.company_id || ""}
+              placeOfSupply={raisePlaceOfSupply}
+              taxableValue={Math.max(
+                0,
+                (Number(selectedOrderForInvoice?.total_amount) || 0) -
+                  (Number(selectedOrderForInvoice?.tax) || 0),
+              )}
+              cgst={
+                raisePlaceOfSupply === "Intra-state"
+                  ? Math.round(((Number(selectedOrderForInvoice?.tax) || 0) / 2) * 100) / 100
+                  : 0
+              }
+              sgst={
+                raisePlaceOfSupply === "Intra-state"
+                  ? Math.round(
+                      ((Number(selectedOrderForInvoice?.tax) || 0) -
+                        Math.round(((Number(selectedOrderForInvoice?.tax) || 0) / 2) * 100) / 100) *
+                        100,
+                    ) / 100
+                  : 0
+              }
+              igst={
+                raisePlaceOfSupply === "Inter-state"
+                  ? Number(selectedOrderForInvoice?.tax) || 0
+                  : 0
+              }
+            />
 
             <label className="drawer-field">
               Payment Due Date

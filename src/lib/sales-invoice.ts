@@ -168,7 +168,10 @@ export function buildSalesInvoiceHtml(opts: {
     customer?.city ||
     customer?.address ||
     "As per buyer";
-  const vehicle = delivery?.vehicle_number || order?.assigned_vehicle || "";
+  const ewayDetails = (invoice as { eway_details?: Record<string, unknown> | null }).eway_details;
+  const ewayVehicleRaw = ewayDetails?.["vehicleNumber"];
+  const ewayVehicle = typeof ewayVehicleRaw === "string" ? ewayVehicleRaw : "";
+  const vehicle = delivery?.vehicle_number || order?.assigned_vehicle || ewayVehicle || "";
   const buyerGst = customer?.notes?.match(/GSTIN[:\s]*([0-9A-Z]{15})/i)?.[1] || "";
   const buyerPhone = customer?.phone || "";
   const buyerAddress =
@@ -255,7 +258,52 @@ export function buildSalesInvoiceHtml(opts: {
             </tr>
             <tr>
               <td class="k">e-Way Bill No.</td>
-              <td class="v">—</td>
+              <td class="v">${esc(
+                (() => {
+                  const details = (invoice as { eway_details?: Record<string, unknown> | null })
+                    .eway_details;
+                  const fromDetailsRaw = details?.["billNumber"];
+                  const fromDetails = typeof fromDetailsRaw === "string" ? fromDetailsRaw : "";
+                  return (
+                    (invoice as { eway_bill_no?: string | null }).eway_bill_no ||
+                    fromDetails ||
+                    "—"
+                  );
+                })(),
+              )}</td>
+            </tr>
+            <tr>
+              <td class="k">Ack No.</td>
+              <td class="v">${esc(
+                (() => {
+                  const details = (invoice as { eway_details?: Record<string, unknown> | null })
+                    .eway_details;
+                  const ack = details?.["ackNo"];
+                  return typeof ack === "string" && ack.trim() ? ack : "—";
+                })(),
+              )}</td>
+            </tr>
+            <tr>
+              <td class="k">Ack Date</td>
+              <td class="v">${esc(
+                (() => {
+                  const details = (invoice as { eway_details?: Record<string, unknown> | null })
+                    .eway_details;
+                  const ackDate = details?.["ackDate"];
+                  return typeof ackDate === "string" && ackDate.trim() ? ackDate : "—";
+                })(),
+              )}</td>
+            </tr>
+            <tr>
+              <td class="k">IRN</td>
+              <td class="v" style="font-size:9px;word-break:break-all;">${esc(
+                (() => {
+                  const details = (invoice as { eway_details?: Record<string, unknown> | null })
+                    .eway_details;
+                  const irn = details?.["irn"];
+                  return typeof irn === "string" && irn.trim() ? irn : "—";
+                })(),
+              )}</td>
             </tr>
             <tr>
               <td class="k">Dated</td>
