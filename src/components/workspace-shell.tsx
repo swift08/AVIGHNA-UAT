@@ -9,6 +9,7 @@ import {
   CreditCard,
   Factory,
   FileText,
+  FileDown,
   KeyRound,
   LayoutDashboard,
   ListTodo,
@@ -88,6 +89,7 @@ export const navigation = [
       { name: "Overview", url: "/", icon: LayoutDashboard },
       { name: "My work", url: "/tasks", icon: ListTodo, perm: "tasks.view" },
       { name: "Documents", url: "/documents", icon: FileText },
+      { name: "Tally Export", url: "/tally-export", icon: FileDown, accountsOrSuperAdminOnly: true },
     ],
   },
   {
@@ -156,6 +158,7 @@ export const supervisorNavigation = [
     items: [
       { name: "Field visits", url: "/field-visits", icon: MapPin, perm: "field_visits.view" },
       { name: "Documents", url: "/documents", icon: FileText },
+      { name: "Tally Export", url: "/tally-export", icon: FileDown, accountsOrSuperAdminOnly: true },
     ],
   },
 ];
@@ -511,7 +514,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
                 {visibleItems.map((item) => (
                   <Button
                     asChild
-                    key={item.url}
+                    key={item.name}
                     variant="workspace"
                     className={
                       path === item.url ||
@@ -984,7 +987,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
                       {visibleItems.map((item) => (
                         <Button
                           asChild
-                          key={item.url}
+                          key={item.name}
                           variant="workspace"
                           className={`w-full justify-start text-xs ${
                             path === item.url ||

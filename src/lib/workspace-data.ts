@@ -1,3 +1,11 @@
+import type {
+  DBInvoice,
+  DBOrder,
+  DBPayment,
+  DBPurchaseOrder,
+  DBSupplierPayment,
+} from "./erp-service";
+
 export const companies = [
   {
     id: "asian",
@@ -246,3 +254,111 @@ export interface ProductItem {
 }
 
 export const products: ProductItem[] = [];
+
+/**
+ * Browser-only Tally export sample records. These are included in a download only
+ * when explicitly selected; they are never written to Supabase or business pages.
+ */
+export const tallyExportDemoTransactions: Array<{
+  companyId: Exclude<CompanyId, "all">;
+  purchaseOrders: DBPurchaseOrder[];
+  customerOrders: DBOrder[];
+  invoices: DBInvoice[];
+  customerPayments: DBPayment[];
+  supplierPayments: DBSupplierPayment[];
+}> = [
+  {
+    companyId: "asian",
+    purchaseOrders: [
+      {
+        id: "AA/PO/TALLY-DEMO/26-27",
+        company_id: "asian",
+        supplier_name: "Gujarat Ambuja Export Limited",
+        product_name: "Dextrose Monohydrate",
+        quantity: 20,
+        received_quantity: 20,
+        unit: "Kg",
+        unit_price: 80.17,
+        total_amount: 1603.4,
+        paid_amount: 500,
+        status: "Received",
+        notes: JSON.stringify({
+          text: "Tally export demo supplier invoice",
+          invoiceNumber: "SUP-INV-TALLY-DEMO-001",
+          invoiceDate: "2026-12-09",
+          invoiceAmount: 1603.4,
+        }),
+        created_at: "2026-12-09T09:00:00.000Z",
+      },
+    ],
+    customerOrders: [
+      {
+        id: "ORD-TALLY-DEMO-001",
+        company_id: "asian",
+        customer_name: "PAGARIYA FOOD PRODUCTS PVT LTD",
+        status: "Approved",
+        subtotal: 1250,
+        discount: 0,
+        tax: 0,
+        total_amount: 1250,
+        items_summary: "Dextrose Monohydrate · 10 Kg",
+        items_count: 1,
+        delivery_address: "Tally export demo delivery address",
+        expected_delivery: "2026-12-12",
+        shortage_approved: false,
+        created_at: "2026-12-09T09:15:00.000Z",
+        order_source: "verbal",
+        line_items: [
+          {
+            product_name: "Dextrose Monohydrate",
+            quantity: 10,
+            unit: "Kg",
+            unit_price: 125,
+            total_price: 1250,
+          },
+        ],
+      },
+    ],
+    invoices: [
+      {
+        id: "INV-TALLY-DEMO-001",
+        company_id: "asian",
+        order_id: "ORD-TALLY-DEMO-001",
+        customer_name: "PAGARIYA FOOD PRODUCTS PVT LTD",
+        amount: 1250,
+        paid_amount: 400,
+        remaining_amount: 850,
+        due_date: "2026-12-16",
+        status: "Partially Paid",
+        created_at: "2026-12-09T09:30:00.000Z",
+      },
+    ],
+    customerPayments: [
+      {
+        id: "PAY-RECEIPT-TALLY-DEMO-001",
+        company_id: "asian",
+        invoice_id: "INV-TALLY-DEMO-001",
+        amount: 400,
+        payment_method: "Bank Transfer",
+        reference_number: "TALLY-DEMO-UTR-001",
+        notes: "Sample customer receipt for Tally XML import testing",
+        created_at: "2026-12-09T10:00:00.000Z",
+      },
+    ],
+    supplierPayments: [
+      {
+        id: "PAY-SUPPLIER-TALLY-DEMO-001",
+        company_id: "asian",
+        purchase_order_id: "AA/PO/TALLY-DEMO/26-27",
+        supplier_name: "Gujarat Ambuja Export Limited",
+        amount: 500,
+        payment_method: "Cheque",
+        reference_number: "TALLY-DEMO-CHEQUE-001",
+        paid_to: "Gujarat Ambuja Export Limited",
+        paid_date: "2026-12-09",
+        notes: "Sample supplier cheque payment for Tally XML import testing",
+        created_at: "2026-12-09T10:15:00.000Z",
+      },
+    ],
+  },
+];

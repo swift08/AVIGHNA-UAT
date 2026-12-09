@@ -23,7 +23,15 @@ import {
 } from "@/components/ui/sheet";
 import { useWorkspace } from "./workspace-provider";
 import { DocumentExtractReviewSheet } from "./document-extract-review";
-import { companies, type CompanyId } from "@/lib/workspace-data";
+import { companies, tallyExportDemoTransactions, type CompanyId } from "@/lib/workspace-data";
+import {
+  fetchOrders,
+  fetchPurchaseOrders,
+  fetchInvoices,
+  fetchPayments,
+  fetchAllSupplierPayments,
+} from "@/lib/erp-service";
+import { buildTallyImportXml, type TallyExportKind } from "@/lib/tally-xml-export";
 import {
   DOCUMENT_CATEGORIES,
   deleteDocument,
@@ -40,7 +48,7 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-export function DocumentsWorkspace() {
+export function DocumentsWorkspace({ tallyExportPage = false }: { tallyExportPage?: boolean }) {
   const { company, currentUser } = useWorkspace();
   const role = currentUser?.role;
 
@@ -51,6 +59,24 @@ export function DocumentsWorkspace() {
   const [docs, setDocs] = useState<DocumentRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
+  const canExportTally = role === "super_admin" || role === "accounts" || role === "supervisor";
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportCompany, setExportCompany] = useState<CompanyId | "">(company === "all" ? "" : company);
+  const [tallyCompanyName, setTallyCompanyName] = useState("");
+  const [exportFromDate, setExportFromDate] = useState("");
+  const [exportToDate, setExportToDate] = useState("");
+  const [includeTallyDemoData, setIncludeTallyDemoData] = useState(false);
+  const [exportBusy, setExportBusy] = useState(false);
+  const [exportSelection, setExportSelection] = useState<Record<TallyExportKind, boolean>>({
+    purchaseOrders: true,
+    customerOrders: true,
+    receivables: true,
+    payables: true,
+  });
+  const [salesLedger, setSalesLedger] = useState("Sales");
+  const [purchaseLedger, setPurchaseLedger] = useState("Purchase");
+  const [cashLedger, setCashLedger] = useState("Cash");
+  const [bankLedger, setBankLedger] = useState("Bank");
 
   // Upload sheet state
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -75,6 +101,12 @@ export function DocumentsWorkspace() {
 
   useEffect(() => {
     setUploadCompany(company);
+  }, [company]);
+
+  useEffect(() => {
+    setExportCompany(company === "all" ? "" : company);
+    setTallyCompanyName("");
+    setIncludeTallyDemoData(false);
   }, [company]);
 
   useEffect(() => {
@@ -159,6 +191,215 @@ export function DocumentsWorkspace() {
     }
   };
 
+  const handleExportToTally = async () => {
+    if (!exportCompany) {
+      toast.error("Choose one company to export", {
+        description: "Tally imports transactions into one company at a time.",
+      });
+      return;
+    }
+    if (!Object.values(exportSelection).some(Boolean)) {
+      toast.error("Select at least one transaction type");
+      return;
+    }
+    if (exportFromDate && exportToDate && exportFromDate > exportToDate) {
+      toast.error("The start date must be on or before the end date");
+      return;
+    }
+    setExportBusy(true);
+    try {
+      const companyId = exportCompany as CompanyId;
+      const [savedPurchaseOrders, savedCustomerOrders, savedInvoices, savedCustomerPayments, savedSupplierPayments] = await Promise.all([
+        exportSelection.purchaseOrders || exportSelection.payables ? fetchPurchaseOrders(companyId) : Promise.resolve([]),
+        exportSelection.customerOrders ? fetchOrders(companyId) : Promise.resolve([]),
+        exportSelection.receivables ? fetchInvoices(companyId) : Promise.resolve([]),
+        exportSelection.receivables ? fetchPayments(companyId) : Promise.resolve([]),
+        exportSelection.payables ? fetchAllSupplierPayments(companyId) : Promise.resolve([]),
+      ]);
+      const demoData = includeTallyDemoData
+        ? tallyExportDemoTransactions.find((entry) => entry.companyId === companyId)
+        : undefined;
+      const purchaseOrders = [...savedPurchaseOrders, ...(demoData?.purchaseOrders || [])];
+      const customerOrders = [...savedCustomerOrders, ...(demoData?.customerOrders || [])];
+      const invoices = [...savedInvoices, ...(demoData?.invoices || [])];
+      const customerPayments = [...savedCustomerPayments, ...(demoData?.customerPayments || [])];
+      const supplierPayments = [...savedSupplierPayments, ...(demoData?.supplierPayments || [])];
+      const companyName = tallyCompanyName.trim() || companies.find((item) => item.id === companyId)?.name || companyId;
+      const result = buildTallyImportXml({
+        companyName,
+        dateFrom: exportFromDate || undefined,
+        dateTo: exportToDate || undefined,
+        selected: exportSelection,
+        salesLedger: salesLedger.trim() || "Sales",
+        purchaseLedger: purchaseLedger.trim() || "Purchase",
+        cashLedger: cashLedger.trim() || "Cash",
+        bankLedger: bankLedger.trim() || "Bank",
+        purchaseOrders,
+        customerOrders,
+        invoices,
+        invoiceLookups: invoices,
+        customerPayments,
+        supplierPayments,
+      });
+      if (!result.voucherCount) {
+        toast.error("No matching transactions to export");
+        return;
+      }
+      const blob = new Blob([result.xml], { type: "application/xml;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `tally-${companyId}-${new Date().toISOString().slice(0, 10)}.xml`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setExportOpen(false);
+      toast.success(`Exported ${result.voucherCount} Tally vouchers`, {
+        description: result.skippedOrderCount
+          ? `${result.skippedOrderCount} customer order(s) without saved item lines were skipped.`
+          : "XML file downloaded. Import it in TallyPrime under Import → Transactions.",
+      });
+    } catch (err) {
+      toast.error("Could not export Tally XML", {
+        description: err instanceof Error ? err.message : "The export could not be generated.",
+      });
+    } finally {
+      setExportBusy(false);
+    }
+  };
+
+  const tallyExportControls = (
+    <div className="space-y-5">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <label className="drawer-field">
+          Company to export
+          <select
+            value={exportCompany}
+            onChange={(event) => {
+              setExportCompany(event.target.value as CompanyId | "");
+              setTallyCompanyName("");
+              setIncludeTallyDemoData(false);
+            }}
+            required
+          >
+            <option value="">Select company</option>
+            {companies.map((item) => (
+              <option key={item.id} value={item.id}>{item.name}</option>
+            ))}
+          </select>
+          <span className="mt-1 block text-[11px] text-muted-foreground">
+            Export one company at a time.
+          </span>
+        </label>
+
+        <label className="drawer-field">
+          TallyPrime company name
+          <input
+            value={tallyCompanyName || companies.find((item) => item.id === exportCompany)?.name || ""}
+            onChange={(event) => setTallyCompanyName(event.target.value)}
+            placeholder="Enter the exact company name in TallyPrime"
+          />
+          <span className="mt-1 block text-[11px] text-muted-foreground">
+            Must match the company name in TallyPrime exactly.
+          </span>
+        </label>
+      </div>
+
+      <div>
+        <h3 className="mb-2 text-xs font-bold">Voucher date range</h3>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <label className="drawer-field">
+            From date
+            <input type="date" value={exportFromDate} onChange={(event) => setExportFromDate(event.target.value)} />
+          </label>
+          <label className="drawer-field">
+            To date
+            <input type="date" value={exportToDate} onChange={(event) => setExportToDate(event.target.value)} />
+          </label>
+        </div>
+        <p className="mt-1 text-[11px] text-muted-foreground">Dates are inclusive. Leave both blank to include all available dates.</p>
+      </div>
+
+      <label className={`flex cursor-pointer items-start gap-3 rounded-lg border border-border p-3 ${exportCompany !== "asian" ? "opacity-60" : ""}`}>
+        <input
+          type="checkbox"
+          checked={includeTallyDemoData}
+          disabled={exportCompany !== "asian"}
+          onChange={(event) => setIncludeTallyDemoData(event.target.checked)}
+          className="mt-0.5 size-4 accent-primary"
+        />
+        <span>
+          <span className="block text-xs font-semibold">Include demo transactions</span>
+          <span className="mt-0.5 block text-[11px] text-muted-foreground">
+            Adds 6 linked sample vouchers for Asian Apex, dated 9 Dec 2026: purchase order, customer order, sales invoice and receipt, supplier invoice and payment. They are added to this download only and are never saved as business records.
+          </span>
+        </span>
+      </label>
+
+      <fieldset className="space-y-2">
+        <legend className="mb-2 text-xs font-bold">Transactions to include</legend>
+        {([
+          ["purchaseOrders", "Purchase orders", "Supplier orders with product, quantity, and rate."],
+          ["customerOrders", "Customer sales orders", "Customer orders with their saved product lines."],
+          ["receivables", "Receivables", "Sales invoices and customer receipts, linked by bill reference."],
+          ["payables", "Payables", "Received supplier invoices and recorded supplier payments."],
+        ] as Array<[TallyExportKind, string, string]>).map(([key, label, description]) => (
+          <label key={key} className="flex cursor-pointer items-start gap-3 rounded-lg border border-border p-3">
+            <input
+              type="checkbox"
+              checked={exportSelection[key]}
+              onChange={(event) => setExportSelection((current) => ({ ...current, [key]: event.target.checked }))}
+              className="mt-0.5 size-4 accent-primary"
+            />
+            <span>
+              <span className="block text-xs font-semibold">{label}</span>
+              <span className="mt-0.5 block text-[11px] text-muted-foreground">{description}</span>
+            </span>
+          </label>
+        ))}
+      </fieldset>
+
+      <details className="rounded-lg border border-border p-3">
+        <summary className="cursor-pointer text-xs font-semibold">Tally ledger names</summary>
+        <p className="mt-2 text-[11px] text-muted-foreground">Match these names to ledgers already set up in TallyPrime.</p>
+        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <label className="drawer-field !gap-1">Sales ledger<input value={salesLedger} onChange={(event) => setSalesLedger(event.target.value)} /></label>
+          <label className="drawer-field !gap-1">Purchase ledger<input value={purchaseLedger} onChange={(event) => setPurchaseLedger(event.target.value)} /></label>
+          <label className="drawer-field !gap-1">Cash ledger<input value={cashLedger} onChange={(event) => setCashLedger(event.target.value)} /></label>
+          <label className="drawer-field !gap-1">Bank ledger<input value={bankLedger} onChange={(event) => setBankLedger(event.target.value)} /></label>
+        </div>
+      </details>
+
+      <div className="rounded-lg border border-amber-300/70 bg-amber-50/70 p-3 text-[11px] leading-relaxed text-amber-950 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
+        Before importing, make sure the matching customer and supplier ledgers, stock items, units, and ledger names exist in TallyPrime. Then use <strong>Alt+O → Import → Transactions</strong> and select the downloaded XML file.
+        <span className="mt-1 block">Invoice GST ledger splits are exported only when the source records provide them; otherwise, the available total is posted to the selected Sales or Purchase ledger.</span>
+      </div>
+
+      <Button type="button" className="w-full gap-2" disabled={exportBusy || !exportCompany} onClick={() => void handleExportToTally()}>
+        <Download className="size-4" />
+        {exportBusy ? "Preparing XML…" : "Export selected data"}
+      </Button>
+    </div>
+  );
+
+  if (tallyExportPage) {
+    return (
+      <main className="content page-chrome">
+        <PageHeader
+          eyebrow="Tally integration"
+          title="Tally Export"
+          subtitle="Choose a company, date range, and the purchase, sales, receivable, and payable vouchers to export."
+        />
+        {canExportTally ? (
+          <section className="panel max-w-4xl p-5 sm:p-6">{tallyExportControls}</section>
+        ) : (
+          <section className="panel max-w-4xl p-5 text-sm text-muted-foreground">You do not have access to Tally export.</section>
+        )}
+      </main>
+    );
+  }
+
   return (
     <main className="content page-chrome">
       <PageHeader
@@ -166,7 +407,19 @@ export function DocumentsWorkspace() {
         title="Documents"
         subtitle="Upload → auto-read → confirm details. Purchase invoices also receive stock against a PO. Record supplier and customer payments later on Accounts."
         actions={
-          uploadableCategories.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {canExportTally && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-9 gap-1.5 text-xs font-semibold cursor-pointer"
+                onClick={() => setExportOpen(true)}
+              >
+                <Download className="size-3.5" />
+                Export to Tally
+              </Button>
+            )}
+            {uploadableCategories.length > 0 && (
             <Button
               size="sm"
               className="h-9 gap-1.5 text-xs font-semibold cursor-pointer"
@@ -175,7 +428,8 @@ export function DocumentsWorkspace() {
               <Plus className="size-3.5" />
               Upload Document
             </Button>
-          ) : undefined
+            )}
+          </div>
         }
       />
 
@@ -307,6 +561,19 @@ export function DocumentsWorkspace() {
           })}
         </div>
       )}
+
+      {/* TALLY XML EXPORT SHEET */}
+      <Sheet open={exportOpen} onOpenChange={setExportOpen}>
+        <SheetContent className="sm:max-w-xl overflow-y-auto">
+          <SheetHeader>
+            <SheetTitle>Export to TallyPrime</SheetTitle>
+            <SheetDescription>
+              Choose the company, date range, and voucher types to export.
+            </SheetDescription>
+          </SheetHeader>
+          <div className="mt-6">{tallyExportControls}</div>
+        </SheetContent>
+      </Sheet>
 
       {/* UPLOAD DOCUMENT SHEET */}
       <Sheet open={uploadOpen} onOpenChange={setUploadOpen}>

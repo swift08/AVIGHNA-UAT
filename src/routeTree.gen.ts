@@ -24,6 +24,7 @@ import { Route as LogisticsRouteImport } from './routes/logistics'
 import { Route as OrdersRouteImport } from './routes/orders'
 import { Route as PurchasesRouteImport } from './routes/purchases'
 import { Route as SuppliersRouteImport } from './routes/suppliers'
+import { Route as TallyExportRouteImport } from './routes/tally-export'
 import { Route as TasksRouteImport } from './routes/tasks'
 import { Route as CustomersIndexRouteImport } from './routes/customers.index'
 import { Route as CustomersCustomerIdRouteImport } from './routes/customers.$customerId'
@@ -107,6 +108,11 @@ const SuppliersRoute = SuppliersRouteImport.update({
   path: '/suppliers',
   getParentRoute: () => rootRouteImport,
 } as any)
+const TallyExportRoute = TallyExportRouteImport.update({
+  id: '/tally-export',
+  path: '/tally-export',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const TasksRoute = TasksRouteImport.update({
   id: '/tasks',
   path: '/tasks',
@@ -159,6 +165,7 @@ export interface FileRoutesByFullPath {
   '/orders': typeof OrdersRoute
   '/purchases': typeof PurchasesRoute
   '/suppliers': typeof SuppliersRouteWithChildren
+  '/tally-export': typeof TallyExportRoute
   '/tasks': typeof TasksRoute
   '/customers/$customerId': typeof CustomersCustomerIdRoute
   '/inventory/$productId': typeof InventoryProductIdRoute
@@ -180,6 +187,7 @@ export interface FileRoutesByTo {
   '/logistics': typeof LogisticsRoute
   '/orders': typeof OrdersRoute
   '/purchases': typeof PurchasesRoute
+  '/tally-export': typeof TallyExportRoute
   '/tasks': typeof TasksRoute
   '/customers/$customerId': typeof CustomersCustomerIdRoute
   '/inventory/$productId': typeof InventoryProductIdRoute
@@ -205,6 +213,7 @@ export interface FileRoutesById {
   '/orders': typeof OrdersRoute
   '/purchases': typeof PurchasesRoute
   '/suppliers': typeof SuppliersRouteWithChildren
+  '/tally-export': typeof TallyExportRoute
   '/tasks': typeof TasksRoute
   '/customers/$customerId': typeof CustomersCustomerIdRoute
   '/inventory/$productId': typeof InventoryProductIdRoute
@@ -231,6 +240,7 @@ export interface FileRouteTypes {
     | '/orders'
     | '/purchases'
     | '/suppliers'
+    | '/tally-export'
     | '/tasks'
     | '/customers/$customerId'
     | '/inventory/$productId'
@@ -252,6 +262,7 @@ export interface FileRouteTypes {
     | '/logistics'
     | '/orders'
     | '/purchases'
+    | '/tally-export'
     | '/tasks'
     | '/customers/$customerId'
     | '/inventory/$productId'
@@ -276,6 +287,7 @@ export interface FileRouteTypes {
     | '/orders'
     | '/purchases'
     | '/suppliers'
+    | '/tally-export'
     | '/tasks'
     | '/customers/$customerId'
     | '/inventory/$productId'
@@ -301,6 +313,7 @@ export interface RootRouteChildren {
   OrdersRoute: typeof OrdersRoute
   PurchasesRoute: typeof PurchasesRoute
   SuppliersRoute: typeof SuppliersRouteWithChildren
+  TallyExportRoute: typeof TallyExportRoute
   TasksRoute: typeof TasksRoute
 }
 
@@ -409,6 +422,13 @@ declare module '@tanstack/react-router' {
       path: '/suppliers'
       fullPath: '/suppliers'
       preLoaderRoute: typeof SuppliersRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/tally-export': {
+      id: '/tally-export'
+      path: '/tally-export'
+      fullPath: '/tally-export'
+      preLoaderRoute: typeof TallyExportRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/tasks': {
@@ -521,6 +541,7 @@ const rootRouteChildren: RootRouteChildren = {
   OrdersRoute: OrdersRoute,
   PurchasesRoute: PurchasesRoute,
   SuppliersRoute: SuppliersRouteWithChildren,
+  TallyExportRoute: TallyExportRoute,
   TasksRoute: TasksRoute,
 }
 export const routeTree = rootRouteImport

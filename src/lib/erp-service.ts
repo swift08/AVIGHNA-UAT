@@ -3050,6 +3050,21 @@ export async function fetchSupplierPayments(
   }
 }
 
+export async function fetchAllSupplierPayments(companyId: CompanyId): Promise<DBSupplierPayment[]> {
+  try {
+    let query = supabase
+      .from("supplier_payments")
+      .select("*")
+      .order("created_at", { ascending: true });
+    if (companyId !== "all") query = query.eq("company_id", companyId);
+    const { data, error } = await query;
+    if (error || !data) return [];
+    return data as DBSupplierPayment[];
+  } catch {
+    return [];
+  }
+}
+
 export async function createPurchaseOrder(payload: {
   companyId: string;
   supplierName: string;
