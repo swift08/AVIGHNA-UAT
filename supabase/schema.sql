@@ -341,6 +341,8 @@ CREATE TABLE IF NOT EXISTS public.invoices (
   order_id TEXT NOT NULL REFERENCES public.orders(id),
   customer_id UUID REFERENCES public.customers(id),
   customer_name TEXT NOT NULL,
+  customer_po_number TEXT,
+  customer_po_date DATE,
   amount NUMERIC NOT NULL,
   paid_amount NUMERIC NOT NULL DEFAULT 0,
   remaining_amount NUMERIC NOT NULL,
@@ -780,7 +782,8 @@ ALTER TABLE public.orders
   ADD COLUMN IF NOT EXISTS transport_mode TEXT DEFAULT 'Logistics / Assigned Vehicle',
   ADD COLUMN IF NOT EXISTS assigned_vehicle TEXT,
   ADD COLUMN IF NOT EXISTS assigned_driver TEXT,
-  ADD COLUMN IF NOT EXISTS assigned_driver_phone TEXT;
+  ADD COLUMN IF NOT EXISTS assigned_driver_phone TEXT,
+  ADD COLUMN IF NOT EXISTS customer_po_valid_until DATE;
 
 ALTER TABLE public.deliveries
   ADD COLUMN IF NOT EXISTS transport_mode TEXT DEFAULT 'Logistics / Assigned Vehicle',

@@ -186,7 +186,15 @@ export function buildSalesInvoiceHtml(opts: {
   const buyerPhone = customer?.phone || "";
   const buyerAddress =
     customer?.address || order?.delivery_address || "As per buyer records";
-  const buyerOrderNo = order?.notes?.match(/PO[:\s#-]*([A-Z0-9/-]+)/i)?.[1] || order?.id || "";
+  const buyerOrderNo =
+    order?.customer_po_number ||
+    invoice.customer_po_number ||
+    order?.notes?.match(/PO[:\s#-]*([A-Z0-9/-]+)/i)?.[1] ||
+    order?.id ||
+    "";
+  const buyerOrderDate = invoice.customer_po_date || order?.customer_po_date
+    ? formatDisplayDate(invoice.customer_po_date || order?.customer_po_date)
+    : "";
   const qtyLabel = `${qty.toLocaleString("en-IN", {
     minimumFractionDigits: qty % 1 ? 3 : 0,
     maximumFractionDigits: 3,
@@ -331,7 +339,7 @@ export function buildSalesInvoiceHtml(opts: {
             </tr>
             <tr>
               <td class="k">Dated</td>
-              <td class="v">${esc(issueDate)}</td>
+              <td class="v">${esc(buyerOrderDate || "—")}</td>
             </tr>
             <tr>
               <td class="k">Dispatch Doc No.</td>
@@ -380,6 +388,7 @@ export function buildSalesInvoiceHtml(opts: {
         <td class="bb pad">
           <div class="label">Other References</div>
           <div class="val" style="margin-top:4px;">Order ${esc(order?.id || invoice.order_id || "—")}</div>
+          ${buyerOrderNo ? `<div class="muted" style="margin-top:4px;">Customer PO ${esc(buyerOrderNo)}${buyerOrderDate ? ` · dated ${esc(buyerOrderDate)}` : ""}</div>` : ""}
           <div class="muted" style="margin-top:8px;">Sales invoice raised by Accounts for logistics delivery.</div>
         </td>
       </tr>

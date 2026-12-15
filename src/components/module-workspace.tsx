@@ -209,6 +209,7 @@ import {
   type DBVehicle,
   type VehicleStatus,
 } from "@/lib/erp-service";
+import { customerPoValidUntil, formatCustomerPoValidUntil } from "@/lib/customer-po-validity";
 
 const FALLBACK_PROOF_IMAGE =
   "data:image/svg+xml;utf8," +
@@ -985,6 +986,14 @@ export function ModuleWorkspace({
       }
       if (key === "productName" || key === "productCode") {
         return { ...current, [key]: value, productId: "" };
+      }
+      if (key === "poValidUntil") return { ...current, poValidUntil: value };
+      if (key === "poDate") {
+        return {
+          ...current,
+          poDate: value,
+          poValidUntil: customerPoValidUntil(value, current.poValidity || "") || "",
+        };
       }
       return { ...current, [key]: value };
     });
@@ -13407,6 +13416,18 @@ export function ModuleWorkspace({
                         {viewingInvoice.due_date || "—"}
                       </span>
                     </div>
+                    <div>
+                      <span className="text-muted-foreground block">Customer PO Number</span>
+                      <span className="font-semibold text-foreground mt-0.5 block">
+                        {viewingInvoice.customer_po_number || viewingOrder?.customer_po_number || "—"}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground block">PO Created Date</span>
+                      <span className="font-semibold text-foreground mt-0.5 block">
+                        {viewingInvoice.customer_po_date || viewingOrder?.customer_po_date || "—"}
+                      </span>
+                    </div>
                   </div>
                 </div>
 
@@ -13482,6 +13503,18 @@ export function ModuleWorkspace({
                 <span className="text-muted-foreground">Deliverable:</span>
                 <span className="text-foreground">
                   {selectedOrderForInvoice?.items_summary || "Commercial Goods"}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Customer PO Number:</span>
+                <span className="font-semibold text-foreground">
+                  {selectedOrderForInvoice?.customer_po_number || "—"}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">PO Created Date:</span>
+                <span className="font-semibold text-foreground">
+                  {selectedOrderForInvoice?.customer_po_date || "—"}
                 </span>
               </div>
               <div className="flex justify-between pt-1 border-t border-border/60">
@@ -14321,6 +14354,10 @@ export function ModuleWorkspace({
                     source: poSource,
                     customerPoNumber: poSource === "customer_po" ? poNumber : undefined,
                     customerPoDate: poSource === "customer_po" && poDate ? poDate : undefined,
+                    customerPoValidUntil:
+                      poSource === "customer_po" && poExtractDraft?.poValidUntil
+                        ? poExtractDraft.poValidUntil
+                        : undefined,
                     customerPoDocumentId: documentId,
                     proformaRequired: poNeedsProforma,
                   },
@@ -14519,10 +14556,12 @@ export function ModuleWorkspace({
                   {poExtractDraft.poValidity ? (
                     <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 flex justify-between gap-3">
                       <dt className="shrink-0 font-semibold text-amber-800 dark:text-amber-300">
-                        PO validity
+                        Contract end date
                       </dt>
                       <dd className="text-right font-semibold text-amber-900 dark:text-amber-200">
-                        {poExtractDraft.poValidity}
+                        {poExtractDraft.poValidUntil
+                          ? formatCustomerPoValidUntil(poExtractDraft.poValidUntil)
+                          : "Enter the exact date"}
                       </dd>
                     </div>
                   ) : null}
@@ -14652,7 +14691,7 @@ export function ModuleWorkspace({
                       { label: "Customer / buyer", key: "customerName", type: "text" },
                       { label: "PO number", key: "poNumber", type: "text" },
                       { label: "PO date", key: "poDate", type: "date" },
-                      { label: "PO validity", key: "poValidity", type: "text" },
+                      { label: "Contract end date", key: "poValidUntil", type: "date" },
                       { label: "Product", key: "productName", type: "text" },
                       { label: "Product code", key: "productCode", type: "text" },
                       { label: "Quantity", key: "quantity", type: "number" },

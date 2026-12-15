@@ -57,6 +57,7 @@ export interface DBOrder {
   order_source?: "verbal" | "customer_po" | undefined;
   customer_po_number?: string | null | undefined;
   customer_po_date?: string | null | undefined;
+  customer_po_valid_until?: string | null | undefined;
   customer_po_document_id?: string | null | undefined;
   proforma_required?: boolean | undefined;
   proforma_status?: "Not required" | "Pending" | "Sent" | "Paid" | undefined;
@@ -284,6 +285,8 @@ export interface DBInvoice {
   order_id: string;
   customer_id?: string | undefined;
   customer_name: string;
+  customer_po_number?: string | null | undefined;
+  customer_po_date?: string | null | undefined;
   amount: number;
   paid_amount: number;
   remaining_amount: number;
@@ -1263,6 +1266,7 @@ export async function generateInvoice(
     customer_id: customerId,
     customer_name: order.customer_name,
     customer_po_number: row.customer_po_number || null,
+    customer_po_date: row.customer_po_date || null,
     amount: order.total_amount,
     paid_amount: 0,
     remaining_amount: order.total_amount,
@@ -1277,11 +1281,21 @@ export async function generateInvoice(
     eway_bill_no: customDetails?.ewayBillNo?.trim() || null,
     eway_details: customDetails?.ewayDetails || null,
   };
-  let { error } = await supabase.from("invoices").insert(invoiceRow);
-  // Older DBs may not have eway_details yet — still save the e-way number.
-  if (error && /eway_details/i.test(error.message || "")) {
-    const { eway_details: _omit, ...withoutDetails } = invoiceRow;
-    ({ error } = await supabase.from("invoices").insert(withoutDetails));
+  // Keep compatibility with deployments that have not applied the latest optional invoice columns yet.
+  const insertRow: Record<string, unknown> = { ...invoiceRow };
+  let error: { message?: string } | null = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    ({ error } = await supabase.from("invoices").insert(insertRow));
+    if (!error) break;
+    if (/customer_po_date/i.test(error.message || "") && "customer_po_date" in insertRow) {
+      delete insertRow.customer_po_date;
+      continue;
+    }
+    if (/eway_details/i.test(error.message || "") && "eway_details" in insertRow) {
+      delete insertRow.eway_details;
+      continue;
+    }
+    break;
   }
 
   if (error) throw error;
@@ -1424,6 +1438,7 @@ export async function saveOrderSalesDetails(
     source: "verbal" | "customer_po";
     customerPoNumber?: string | undefined;
     customerPoDate?: string | undefined;
+    customerPoValidUntil?: string | undefined;
     customerPoDocumentId?: string | undefined;
     proformaRequired: boolean;
   },
@@ -1435,6 +1450,7 @@ export async function saveOrderSalesDetails(
       order_source: details.source,
       customer_po_number: details.customerPoNumber?.trim() || null,
       customer_po_date: details.customerPoDate || null,
+      customer_po_valid_until: details.customerPoValidUntil || null,
       customer_po_document_id: details.customerPoDocumentId || null,
       proforma_required: details.proformaRequired,
       proforma_status: details.proformaRequired ? "Pending" : "Not required",

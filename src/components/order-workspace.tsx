@@ -22,6 +22,7 @@ import {
   SheetDescription,
 } from "@/components/ui/sheet";
 import { companies, money as moneyFormat, type Order } from "@/lib/workspace-data";
+import { formatCustomerPoValidUntil } from "@/lib/customer-po-validity";
 import { ROLE_NAMES, SYSTEM_USERS, type UserProfile } from "@/lib/auth-service";
 import { useWorkspace } from "./workspace-provider";
 import { PRESET_UNITS } from "./module-workspace";
@@ -241,9 +242,38 @@ export function OrderDetail({
     setEditQuantity(quantity ? String(quantity) : "");
     setEditUnit(summaryUnit || "kg");
     setEditUnitPrice(quantity && subtotal ? (subtotal / quantity).toFixed(2).replace(/\.00$/, "") : "");
-    setEditDeliveryAddress("delivery_address" in order ? order.delivery_address || "" : "");
+    const savedAddress = "delivery_address" in order ? order.delivery_address?.trim() || "" : "";
+    setEditDeliveryAddress(savedAddress);
     setEditExpectedDelivery("expected_delivery" in order ? order.expected_delivery?.slice(0, 10) || "" : "");
     setEditOpen(true);
+
+    // Older orders may not have copied the destination address when they were created.
+    // Use the linked customer profile as the edit-form default in that case.
+    if (!savedAddress) {
+      const companyId =
+        ("company_id" in order ? order.company_id : undefined) ||
+        companies.find((company) => company.name === orderCompany || company.short === orderCompany)?.id ||
+        "all";
+      const customerId = "customer_id" in order ? order.customer_id : undefined;
+      void fetchCustomers(companyId as "asian" | "avighna" | "ganesh" | "atharva" | "all").then(
+        (profiles) => {
+          const profile =
+            (customerId ? profiles.find((customer) => customer.id === customerId) : undefined) ||
+            profiles.find(
+              (customer) => customer.name.trim().toLowerCase() === orderCustomer.trim().toLowerCase(),
+            );
+          const address = profile?.address?.trim() || "";
+          const city = profile?.city?.trim() || "";
+          const profileAddress =
+            address && city && !address.toLowerCase().includes(city.toLowerCase())
+              ? `${address}, ${city}`
+              : address || city;
+          if (profileAddress) {
+            setEditDeliveryAddress((current) => (current.trim() ? current : profileAddress));
+          }
+        },
+      );
+    }
   };
 
   const saveOrderEdits = async () => {
@@ -373,6 +403,7 @@ export function OrderDetail({
                   <dl className="mt-2 space-y-2 text-xs">
                     <div className="flex justify-between gap-4"><dt className="shrink-0 text-muted-foreground">Expected delivery</dt><dd className="text-right">{"expected_delivery" in order && order.expected_delivery ? order.expected_delivery.slice(0, 10) : "Not specified"}</dd></div>
                     {"customer_po_date" in order && order.customer_po_date && <div className="flex justify-between gap-4"><dt className="shrink-0 text-muted-foreground">PO date</dt><dd className="text-right">{order.customer_po_date}</dd></div>}
+                    {"customer_po_valid_until" in order && order.customer_po_valid_until && <div className="flex justify-between gap-4"><dt className="shrink-0 text-muted-foreground">Contract end date</dt><dd className="text-right font-medium">{formatCustomerPoValidUntil(order.customer_po_valid_until.slice(0, 10))}</dd></div>}
                     <div className="border-t border-border pt-2">
                       <dt className="text-muted-foreground">Delivery address</dt>
                       <dd className="mt-1 break-words text-foreground">{"delivery_address" in order && order.delivery_address ? order.delivery_address : "Not specified"}</dd>

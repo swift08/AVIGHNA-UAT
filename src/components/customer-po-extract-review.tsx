@@ -32,6 +32,7 @@ import {
 import { extractCoaDocument, extractPdfPlainText } from "@/lib/coa-service";
 import type { RoleType } from "@/lib/auth-service";
 import type { DBCustomer, DBProduct } from "@/lib/erp-service";
+import { customerPoValidUntil } from "@/lib/customer-po-validity";
 
 type Stage = "processing" | "review";
 
@@ -39,6 +40,7 @@ export type CustomerPoExtracted = {
   poNumber: string;
   poDate: string;
   poValidity?: string;
+  poValidUntil?: string;
   productCode?: string;
   productId: string;
   productName: string;
@@ -412,7 +414,9 @@ export async function readCustomerPoFromFile(opts: {
     const netAmount = sourceText.match(
       /\bNet\s*Amount\s*[:：]?\s*(?:₹|Rs\.?|INR)?\s*([0-9]{1,2}(?:,[0-9]{2,3})+(?:\.\d{1,2})?)/i,
     );
-    const validity = sourceText.match(/\bValidity\s+of\s+PO\s*[:.\-]*\s*([^\n]+)/i);
+    const validity = sourceText.match(/\b(?:Validity\s+of\s+PO|PO\s+validity|Validity)\s*[:.\-]*\s*([^\n]+)/i);
+    const normalizedPoDate = normalizeDateValue(fields.poDate.value) || (fields.poDate.value || "").trim();
+    const poValidity = validity?.[1]?.trim().replace(/[.\s]+$/, "") || "";
     const cgst = sourceText.match(
       /(?:Input\s*)?CGST(?:\s+Amt)?\s*[:：]?\s*(?:₹|Rs\.?|INR)?\s*([0-9][0-9,]*(?:\.\d{1,2})?)/i,
     )?.[1];
@@ -427,8 +431,9 @@ export async function readCustomerPoFromFile(opts: {
 
     return {
       poNumber: (fields.poNumber.value || "").trim(),
-      poDate: normalizeDateValue(fields.poDate.value) || (fields.poDate.value || "").trim(),
-      poValidity: validity?.[1]?.trim().replace(/[.\s]+$/, "") || "",
+      poDate: normalizedPoDate,
+      poValidity,
+      poValidUntil: customerPoValidUntil(normalizedPoDate, poValidity) || "",
       productCode: (fields.productCode.value || "").trim(),
       productId: product?.id || "",
       productName: (fields.productName.value || product?.name || "").trim(),
